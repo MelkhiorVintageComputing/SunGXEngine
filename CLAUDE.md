@@ -44,6 +44,7 @@ make lint-icarus           # Icarus parse
 make synth                 # Yosys elaboration of every module
 make qemu                  # QEMU with the cg6 model, built under work/ (needs network once)
 make traces                # record PROM 3.0.1 traces into work/traces for the trace_ tests
+make litex-probe           # litex/gxe.py in a LiteX SoC: generate, lint, elaborate (LITEX_PYTHON)
 ```
 
 `trace_` tests replay QEMU's register traffic into the DUT and compare reads
@@ -59,6 +60,8 @@ The traces carry Sun's PROM font and stay in `work/`, uncommitted.
 - `src/gxe_engine.sv`: DRAW (rectangles), BLIT and FONT, per bus word.
 - `src/gxe_wbm.sv`: Wishbone master (from RD5480).
 - `src/gxe_top.sv`.
+- `litex/gxe.py`: LiteX wrappers; `litex/probe.py`: the M1b probe SoC.
+  `doc/porting.md`: SBusFPGA and Sun-3_FPGA recipes.
 - `tb/sv/tb_top.sv`: wiring, plus the `layout_vals` export, in the same order as
   `tb/cpp/tests/layout_names.inc`.
 - `tb/cpp/ref_gx.*`: the reference model, written from gx-spec. Never derive

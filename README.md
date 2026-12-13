@@ -17,9 +17,16 @@ and milestones. `doc/errata.md` lists where sources disagree.
 
 ## Status
 
-M0 (scaffolding) is done; M1 to M4 (registers, rectangle DRAW, BLIT, FONT)
-are implemented and pass the regression against the reference model. Next:
-co-simulation with QEMU (M5), then the polygon rasteriser (M6).
+M0 to M4 and M1b are done:
+
+- registers, rectangle DRAW, BLIT and FONT pass the regression against the
+  reference model;
+- register traces of the Sun-3/60 boot PROM, recorded in QEMU, replay with
+  VRAM identical to QEMU's;
+- a LiteX wrapper elaborates in a LiteX SoC.
+
+Next: live co-simulation with QEMU for whole operating systems (M5), then the
+polygon rasteriser (M6). See `doc/porting.md` to integrate it.
 
 ## Building and testing
 

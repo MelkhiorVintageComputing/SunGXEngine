@@ -15,6 +15,7 @@
 #   make synth        Yosys elaboration check
 #   make qemu        build QEMU with the cg6 model under work/
 #   make traces      record the QEMU traces the trace_ tests replay
+#   make litex-probe the LiteX wrapper elaborated in a LiteX SoC (LITEX_PYTHON)
 #   make clean
 #
 # Source scripts/env.sh first: it caps parallelism for the shared host.
@@ -74,7 +75,7 @@ VFLAGS := --cc --exe --build --trace -Wall \
           --top-module $(TOP) $(GEN) -Mdir $(OBJDIR) -o gxe_tb \
           -CFLAGS "-I$(CURDIR)/$(TB_CPP) -I$(CURDIR)/$(GX_DOC) -DMEM_DW=$(MEM_DW) -DVRAM_LOG2=$(VRAM_LOG2) -DCHUNK=$(CHUNK) -DHAS_SYS_REGS=$(HAS_SYS_REGS) -DHAS_POLY=$(HAS_POLY) -DRTY_CLKS=$(RTY_CLKS) -DGXE_LAYOUT='\"$(CURDIR)/$(LAYOUT)\"' -DGXE_TRACES='\"$(CURDIR)/work/traces\"' -O2 -std=c++14 -Wall -Wno-unused-parameter"
 
-.PHONY: all test test-all wave lint lint-icarus synth list clean qemu traces
+.PHONY: all test test-all wave lint lint-icarus synth list clean qemu traces litex-probe
 
 all: $(BIN) $(LAYOUT)
 
@@ -148,6 +149,20 @@ traces:
 	$(PYTHON) scripts/qemu-trace.py work/traces/prom301 --settle 4
 	$(PYTHON) scripts/qemu-trace.py work/traces/prom301-scroll --settle 2 \
 	  --keys 'kb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\n'
+
+# M1b: litex/gxe.py inside a LiteX SoC, generated, then linted with the RTL
+# (no pin or width warnings on the instance allowed) and elaborated by Yosys.
+LITEX_PYTHON ?= python3
+litex-probe:
+	@for dw in 64 128; do \
+	  out=$(BUILD)/litex-probe-$$dw; \
+	  $(LITEX_PYTHON) litex/probe.py $$out --mem-dw $$dw > $$out.log 2>&1 || { cat $$out.log; exit 1; }; \
+	  $(VERILATOR) --lint-only -Wall -Wno-fatal --top-module probe $(RTL) $$out/probe.v > $$out.lint 2>&1 || { cat $$out.lint; exit 1; }; \
+	  if grep -iE '%Error|port connection|PINMISSING|PINNOTFOUND' $$out.lint; then exit 1; fi; \
+	  $(YOSYS) -q -p "read_verilog -sv $(RTL) $$out/probe.v; hierarchy -check -top probe; proc; opt" \
+	    > $$out.yosys 2>&1 || { cat $$out.yosys; exit 1; }; \
+	  echo "MEM_DW=$$dw: LiteX SoC generated, linted and elaborated"; \
+	done
 
 clean:
 	rm -rf $(BUILD)

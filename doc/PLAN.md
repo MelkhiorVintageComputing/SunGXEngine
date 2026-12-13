@@ -327,6 +327,13 @@ NONOVERLAP, pixrect's fill), the §11 context switch, and memory traffic
 rules. Measured for M8: a full-screen fill takes 2.7 ms at 64 bits, about
 2 clocks per bus word.
 
+M1b: `litex/gxe.py` (`GXEngine`, and `GXEAccel` as a drop-in for
+SBusFPGA's `CG6Accel`) elaborates in a mainline LiteX SoC (`make
+litex-probe`). Elaborating inside SBusFPGA's own SoC needs the LiteX fork it
+builds with, so that step is left to the SBusFPGA side (doc/porting.md). The
+FONT abort race found there is fixed (FONT accesses take effect in their ACK
+cycle).
+
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.
 

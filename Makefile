@@ -150,6 +150,11 @@ traces:
 	$(PYTHON) scripts/qemu-trace.py work/traces/prom301 --settle 4
 	$(PYTHON) scripts/qemu-trace.py work/traces/prom301-scroll --settle 2 \
 	  --keys 'kb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\n'
+	@if [ -f work/sunos/disks/sunos411.img ]; then \
+	  $(PYTHON) scripts/qemu-trace.py work/traces/openwin --disk work/sunos/disks/sunos411.img \
+	    --mem 24M --settle 4 --timeout 600 \
+	    --keys '@20 b sd()\n@6 root\nsetenv OPENWINHOME /usr/openwin\n@30 /usr/openwin/bin/openwin\n'; \
+	else echo "no SunOS disk (cosim/setup-sunos.sh): trace_openwin will not be checked"; fi
 
 # M5: the RTL as QEMU's FBC/TEC, compared with QEMU's own (cosim/README.md)
 cosim:

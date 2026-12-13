@@ -362,8 +362,11 @@ qemu-sun3's unattended installer, under `work/`. The `sunos` (console) and
 `sunview` (shelltool) workloads end with screen and VRAM identical to
 QEMU's own FBC: 1.6 and 0.8 million accesses, with no register read that
 differs. SunView found errata #11 (FCOLOR, BCOLOR, PLANEMASK and PATTALIGN
-now keep all 32 bits). Still to do for M7: OpenWindows, and workloads that
-use the mouse (menus, moving windows).
+now keep all 32 bits). OpenWindows 2.0 (`openwin`) too, after errata #12:
+`busy_o` and STATUS.BUSY now cover a FONT word from its ACK, and integrators
+hold direct VRAM accesses while `busy_o` is high, because OpenWindows writes
+VRAM right after FONT without waiting. Still to do for M7: workloads that use
+the mouse (menus, moving windows, xnews' lines and polygons).
 
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.

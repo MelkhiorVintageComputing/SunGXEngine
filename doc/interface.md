@@ -35,7 +35,7 @@ All synchronous to `clk_i`. `rst_i` is synchronous and active high.
 | `fb_base_i` | 32 bits, byte address | where VRAM offset 0 is on the master bus; must be a multiple of `MEM_DW/8` (the low bits are ignored) |
 | `ext_config_i`, `ext_vblank_i` | | used only with `HAS_SYS_REGS = 0`: FHC.CONFIG as the integrator's FHC holds it (RES picks the pitch), and a one-clock pulse per vertical blank (sets MISC.VBLANK_OCCURRED) |
 | `irq_o` | | HCMISC.INT & HCMISC.INTEN; level, cleared by writing INT = 1 |
-| `busy_o` | | something is queued or being drawn |
+| `busy_o` | | something is queued or being drawn, from the clock after the access that queued it. Hold direct host accesses to VRAM while it is high (below) |
 | `vblank_o`, `vsync_o` | | one-clock pulse at the start of vertical blank; vertical sync level |
 | `vid_*` | `we`, `sel[1:0]`, `idx[7:0]`, `data[31:0]` | video state events for a scan-out: `sel` 0 palette entry `idx` (`data` = `{8'h00, R, G, B}`), 1 overlay colour (`idx` 0-3, same format), 2 cursor plane A row, 3 cursor plane B row (`idx` 0-31, `data` = the row) |
 | `dac_ctrl_o` | `{test, command, blink mask, read mask}`: Bt458 control registers 7 to 4 | |
@@ -145,3 +145,16 @@ checked by `tb/cpp/ref_gx.cpp`, which is written from the spec.
 10. **HCMISC.VSYNC_ / SYNC_** read low during vertical sync, as the real pins.
 11. **BWRITE1, BREAD, BDISP** are stored and read back; with a single buffer they
     have no effect (double buffering is M10).
+
+## Direct VRAM access
+
+The host's own reads and writes of VRAM do not go through the engine: the
+integrator maps VRAM onto the same memory (PLAN D2). gx-spec 3.3 has software
+wait for STATUS.BUSY = 0 before touching VRAM, but not all software does:
+OpenWindows writes VRAM right after FONT writes (errata #12), which works on
+the GX and in QEMU because a FONT row is drawn before the host can get there.
+The engine queues commands, so **the integrator must hold a host access to
+VRAM while `busy_o` is high**. `busy_o` rises the clock after the access that
+queued the work, before the host can start another access, and only falls when
+everything accepted has been written to memory. While the host is in a VRAM
+access it issues no FBC access, so `busy_o` cannot rise again during the wait.

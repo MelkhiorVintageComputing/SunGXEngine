@@ -34,6 +34,25 @@ TEST(font_color1_glyph) {
   CHECK_EQ(gx_compare(env), std::string());
 }
 
+// busy_o (and STATUS.BUSY) cover a FONT word from the moment its write is
+// acknowledged: a FONT write's push follows its ACK by a clock, and a host
+// that waits for idle before touching VRAM must not slip into that clock.
+TEST(font_busy_after_ack) {
+  gx_setup(env, 41);
+  GxDriver& d = env.drv();
+  d.fbc_w(GX_FBC_RASTEROP, 0xA980CCCCu);
+  glyph_setup(d, 100, 100, 32, true);
+  int idle_early = 0;
+  for (uint32_t r = 0; r < 16; r++) {
+    d.fbc_w(GX_FBC_FONT, 0xf0f0f0f0u ^ r);
+    if (!env.busy()) idle_early++;   // the clock after the ACK
+    CHECK(d.wait_idle());
+  }
+  CHECK_EQ(idle_early, 0);
+  CHECK_DRV(d.ok());
+  CHECK_EQ(gx_compare(env), std::string());
+}
+
 TEST(font_color8_write) {
   gx_setup(env, 41);
   GxDriver& d = env.drv();

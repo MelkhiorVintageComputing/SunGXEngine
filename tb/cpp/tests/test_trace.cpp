@@ -128,7 +128,19 @@ struct Replay {
     // Debugging: GXE_TRACE_DUMP=<line> prints the DUT's and the model's
     // vertices and STATUS just before that trace line.
     const char* dump = getenv("GXE_TRACE_DUMP");
+    // GXE_TRACE_WATCH=x,y logs the trace lines after which the model's pixel
+    // (x, y) changed.
+    long watch = -1;
+    if (const char* w = getenv("GXE_TRACE_WATCH")) {
+      int x = 0, y = 0;
+      if (sscanf(w, "%d,%d", &x, &y) == 2) watch = long(y) * ref.pitch() + x;
+    }
+    int watched = watch >= 0 ? ref.vram()[size_t(watch)] : 0;
     for (const Access& a : tr) {
+      if (watch >= 0 && ref.vram()[size_t(watch)] != watched) {
+        logf("watch: pixel %02x -> %02x before line %d", watched, ref.vram()[size_t(watch)], a.line);
+        watched = ref.vram()[size_t(watch)];
+      }
       if (dump && a.line == atoi(dump)) {
         for (uint32_t o = GX_FBC_X0; o < GX_FBC_X0 + 0x40; o += 4)
           if (!(o & 8)) logf("DUT %03x = %08x model %08x", o, fbc.read32(o), ref.read(o));
@@ -194,7 +206,10 @@ struct Replay {
   }
 };
 
-void replay(Env& env, const char* name, int abort_after = 0) {
+// qemu_vram: compare the final VRAM with QEMU's too, which only holds when
+// the guest never writes VRAM directly (the PROM).  The model is always
+// compared.
+void replay(Env& env, const char* name, int abort_after = 0, bool qemu_vram = true) {
   const std::string base = std::string(GXE_TRACES) + "/" + name;
   std::vector<Access> tr;
   if (!load(base + ".trace", &tr)) {
@@ -220,7 +235,7 @@ void replay(Env& env, const char* name, int abort_after = 0) {
   const Bytes& v = env.fb().image();
   std::string diff;
   int n = 0;
-  for (size_t i = 0; i < qvram.size() && i < v.size(); i++) {
+  for (size_t i = 0; qemu_vram && i < qvram.size() && i < v.size(); i++) {
     if (v[i] == qvram[i]) continue;
     if (n++ < 8) {
       char b[80];
@@ -254,6 +269,18 @@ TEST(trace_prom301_scroll) {
     return;
   }
   replay(env, "prom301-scroll");
+}
+
+// OpenWindows 2.0 starting on SunOS 4.1.1 (cosim/run-cosim.py openwin):
+// xnews and olwm draw through pixrect.  They also write VRAM directly, which
+// a register trace does not carry, so the VRAM is checked against the model
+// only.  Recorded by hand into work/traces (cosim/README.md).
+TEST(trace_openwin) {
+  if (env.vram_size() != (1u << 20)) {
+    note("VRAM is not 1 MiB: not checked");
+    return;
+  }
+  replay(env, "openwin", 0, false);
 }
 
 }  // namespace rtb

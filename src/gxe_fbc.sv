@@ -257,7 +257,9 @@ module gxe_fbc #(
 
   // ---- status -----------------------------------------------------------------
   logic fontr_wait_q;
-  wire  busy = !cq_empty || eng_busy_i || fontr_wait_q;
+  // A command pushed this clock is not in the queue yet (a FONT write's push
+  // follows its ACK): it counts as busy.
+  wire  busy = !cq_empty || cq_push || eng_busy_i || fontr_wait_q;
   assign busy_o = busy;
 
   logic [31:0] status_now;

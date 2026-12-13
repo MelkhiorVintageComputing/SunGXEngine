@@ -44,6 +44,12 @@ Points to know:
   against that, including the abort on the very edge of the ACK. LiteX has
   no RTY, so `RTY_CLKS` stays 0. The host sees reruns, not errors. The
   emulation instead buffered 2048 FONT words and dropped what overflowed.
+- **Direct VRAM access.** The host's VRAM accesses (the `cg6` VRAM window,
+  through the bridge to main RAM) must wait while `cg6_accel.busy` is high
+  (doc/interface.md, "Direct VRAM access"): gate STB/CYC of that path with
+  `~busy`. OpenWindows depends on it (errata #12). (The VexRiscv emulation
+  also draws FONT words some time after the host wrote them, so it may show
+  the same race.)
 - **Vertical blank.** `cg6_fb` exports no vblank pulse. MISC.VBLANK_OCCURRED
   stays clear until `cg6_accel.vblank` is driven with one clock per frame.
   Only software that polls MISC for vblank (sundiag) needs it; the PROM and
@@ -70,6 +76,7 @@ window decodes:
 
 - The 68020 is big-endian. Register words pass through unchanged (`SEL[3]` is
   the byte at the lowest address). The DAC is byte-wide on bits 31:24.
+- Hold the CPU's VRAM accesses while `busy_o` is high (errata #12).
 - `irq_o` is the THC vertical-blank interrupt (level 4 on the P4 bus).
 - The scan-out is the integrator's. It follows `vid_*` (palette, overlay,
   cursor), `dac_ctrl_o`, `cursor_xy_o`, `hcmisc_o` (VIDEO enable) and

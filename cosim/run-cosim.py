@@ -41,6 +41,9 @@ WORKLOADS = {
                         "echo shelltool -Wp 56 155 -Ws 648 564 >> /.sunview\\n"
                         "@15 sunview\\n"
                         "ls -l /etc\\nls -l /usr/bin\\n"],
+    # OpenWindows 2.0: xnews, olwm, a cmdtool and the File Manager
+    "openwin": SUNOS + ["--keys", LOGIN + "setenv OPENWINHOME /usr/openwin\\n"
+                        "@30 /usr/openwin/bin/openwin\\n"],
 }
 DEFAULT = ["boot", "scroll"]
 
@@ -64,6 +67,24 @@ def run(name, rtl):
     return out, p.stderr
 
 
+def cursor_only(a, b):
+    """True if two PPM screens differ only within a 32x32 box: the THC's
+    hardware cursor, which is QEMU's, not the engine's."""
+    def load(p):
+        with open(p, "rb") as f:
+            data = f.read()
+        parts = data.split(maxsplit=4)       # P6 w h max pixels
+        return int(parts[1]), parts[4]
+    w, pa = load(a)
+    _, pb = load(b)
+    xs, ys = [], []
+    for i in range(0, min(len(pa), len(pb)), 3):
+        if pa[i:i + 3] != pb[i:i + 3]:
+            xs.append((i // 3) % w)
+            ys.append((i // 3) // w)
+    return bool(xs) and max(xs) - min(xs) < 32 and max(ys) - min(ys) < 32
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("workloads", nargs="*", metavar="WORKLOAD", help=" ".join(WORKLOADS))
@@ -72,7 +93,7 @@ def main():
         if w not in WORKLOADS:
             ap.error(f"unknown workload {w}")
     a.workloads = a.workloads or DEFAULT
-    if any(w in ("sunos", "sunview") for w in a.workloads) and not os.path.exists(DISK):
+    if any(w in ("sunos", "sunview", "openwin") for w in a.workloads) and not os.path.exists(DISK):
         sys.exit(f"{DISK} missing: see cosim/README.md")
     if not os.path.exists(LIB):
         sys.exit(f"{LIB} missing: make -C cosim/rtl")
@@ -97,9 +118,13 @@ def main():
                   f"{why or 'UNEXPLAINED' + m[4]}")
             if not why:
                 unexplained.append(reg)
-        ok = all(same.values()) and not unexplained
+        # The engine draws VRAM; the screen adds QEMU's palette and cursor.
+        cursor = not same[".ppm"] and cursor_only(ref + ".ppm", rtl + ".ppm")
+        ok = same[".vram"] and (same[".ppm"] or cursor) and not unexplained
         bad += not ok
-        print(f"{name}: screen {'identical' if same['.ppm'] else 'DIFFERS'}, "
+        screen = "identical" if same[".ppm"] else (
+            "identical but for the hardware cursor (QEMU's THC)" if cursor else "DIFFERS")
+        print(f"{name}: screen {screen}, "
               f"VRAM {'identical' if same['.vram'] else 'DIFFERS'}; "
               f"{summary.split(': ', 2)[-1]}")
     print("co-simulation", "FAILED" if bad else "passed")

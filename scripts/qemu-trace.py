@@ -146,6 +146,7 @@ def main():
     ap.add_argument("--disk", help="SCSI disk image, target 0, kept unchanged")
     ap.add_argument("--mem", default="4M")
     ap.add_argument("--no-trace", action="store_true", help="save no .trace")
+    ap.add_argument("--qemu-arg", action="append", default=[], help="passed to QEMU")
     a = ap.parse_args()
     keys = a.keys.encode().decode("unicode_escape")
 
@@ -159,6 +160,7 @@ def main():
            "-trace", "cg6_read", "-trace", "cg6_write", "-D", log]
     if a.disk:
         cmd += ["-drive", f"file={a.disk},format=raw", "-snapshot"]
+    cmd += a.qemu_arg
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
     try:
         q = Qmp(qmp_path)

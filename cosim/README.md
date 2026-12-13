@@ -24,6 +24,7 @@ cosim/run-cosim.py sunos sunview
 | `scroll` | then `kb` typed 12 times: the console scrolls | 340,866 |
 | `sunos` | SunOS 4.1.1 boots, root logs in, `ls -l /` and `ls -l /usr/bin` scroll the console | 1,565,177 |
 | `sunview` | SunView with a console and a shelltool; the same listings in the shelltool | 815,766 |
+| `openwin` | OpenWindows 2.0: xnews, olwm, a cmdtool, the File Manager | 586,576 |
 
 `setup-sunos.sh` runs qemu-sun3's unattended installer from a tree of links
 in `work/sunos`, so that nothing is written into `Inputs/`. The SunOS
@@ -34,8 +35,22 @@ would differ between the two runs.
 
 Each workload runs twice: with QEMU's FBC (`work/runs/<w>-ref.*`) and with the
 RTL (`<w>-rtl.*`). Each run leaves `.ppm` (the screen), `.vram` and `.trace`.
-The runner fails if the screens or VRAMs differ, or if register reads differ
-in a way `doc/errata.md` does not explain (`KNOWN` in `run-cosim.py`).
+The runner fails if the VRAMs differ, or if register reads differ in a way
+`doc/errata.md` does not explain (`KNOWN` in `run-cosim.py`), or if the
+screens differ anywhere but in one 32×32 box. The screen is VRAM through
+QEMU's own palette and hardware cursor, and where OpenWindows leaves the
+pointer depends on timing.
+
+The guest runs at the host's pace, and the RTL makes card accesses slower,
+so processes can interleave differently in the two runs (the OpenWindows
+command streams do). The result must still be the same.
+
+To find the command behind a difference, record the workload's register
+trace (`scripts/qemu-trace.py work/traces/openwin ...`, the same `--keys`),
+then `GXE_TRACE_WATCH=x,y make test T=trace_openwin FLAGS=-v` lists the
+trace lines after which the model's pixel (x, y) changed. `trace_openwin`
+replays that trace into the RTL and the model; it skips if the trace is
+absent.
 
 ## How it fits together
 
@@ -73,13 +88,16 @@ MEM_DW = 64, HAS_POLY = 1 (`make -C cosim/rtl HAS_POLY=0` for the other):
 
 | Workload | Screen and VRAM vs QEMU | Clocks | Longest access | Reads that differ |
 |---|---|--:|--:|---|
-| boot | identical | 921,284 | 274,507 | none |
-| scroll | identical | 22,722,855 | 333,701 | none |
-| sunos | identical | 32,000,472 | 333,701 | none |
-| sunview | identical | 29,845,142 | 408,607 | none |
+| boot | identical | 930,759 | 274,507 | none |
+| scroll | identical | 22,797,474 | 333,701 | none |
+| sunos | identical | 32,660,689 | 333,701 | none |
+| sunview | identical | 30,924,468 | 408,607 | none |
+| openwin | identical but for the pointer | 20,690,512 | 333,701 | none |
 
-The four take 9 minutes together. The SunView run found errata #11
-(undefined register bits read back).
+The five take 13 minutes together. The SunView run found errata #11 (undefined register bits read back). The
+OpenWindows run found errata #12: software writes VRAM right after FONT
+without waiting for BUSY, and `busy_o` had a one-clock hole after a FONT
+write's ACK.
 
 With HAS_POLY = 0, STATUS differs 1,226 and 9,742 times in its DRAW_HW/SW
 bits (errata #7); screens and VRAM are identical either way.

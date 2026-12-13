@@ -26,6 +26,7 @@ cosim/run-cosim.py sunos sunview
 | `sunview` | SunView with a console and a shelltool; the same listings in the shelltool | 815,766 |
 | `sunview-mouse` | SunView with the mouse: drag the shelltool down by its frame, hold the root menu open | 462,024 |
 | `openwin` | OpenWindows 2.0: xnews, olwm, a cmdtool, the File Manager | 586,576 |
+| `openwin-mouse` | OpenWindows with the mouse: drag the File Manager by its title bar, hold olwm's workspace menu open | 590,907 |
 
 `setup-sunos.sh` runs qemu-sun3's unattended installer from a tree of links
 in `work/sunos`, so that nothing is written into `Inputs/`. The SunOS
@@ -101,6 +102,7 @@ MEM_DW = 64, HAS_POLY = 1 (`make -C cosim/rtl HAS_POLY=0` for the other):
 | sunview | identical | 21,511,943 | 270,907 | none |
 | sunview-mouse | identical | 14,704,040 | 270,907 | none |
 | openwin | identical but for the pointer | 14,536,026 | 222,470 | none |
+| openwin-mouse | identical | 15,418,959 | 222,470 | none |
 
 Clocks are the engine's at 0 wait states, after M8's throughput work (about
 a third fewer than before it). The five take 13 minutes together. The SunView run found errata #11 (undefined register bits read back). The

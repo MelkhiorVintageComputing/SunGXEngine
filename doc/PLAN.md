@@ -370,8 +370,9 @@ the mouse (menus, moving windows, xnews' lines and polygons). The SunView
 demos in `/usr/demo/sunview1` animate without end, so they cannot end in a
 screen to compare. `qemu-trace.py` now sends mouse moves and clicks, and
 `sunview-mouse` drags the shelltool by its frame and holds the root menu
-open: identical to QEMU. Still to do: the mouse in OpenWindows (olwm's
-menus, moving windows, xnews' lines and polygons).
+open, and `openwin-mouse` drags the File Manager by its title bar and holds
+olwm's workspace menu open: both identical to QEMU. M7 is done but for the
+pixrect comparison (errata #10), which needs pixrect's source.
 
 M8 (first part), throughput and timing. A chunk's write is issued with the
 computation of its first word (the master reads WBUF a beat at a time, one

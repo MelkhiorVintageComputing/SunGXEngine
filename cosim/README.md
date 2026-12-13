@@ -24,6 +24,7 @@ cosim/run-cosim.py sunos sunview
 | `scroll` | then `kb` typed 12 times: the console scrolls | 340,866 |
 | `sunos` | SunOS 4.1.1 boots, root logs in, `ls -l /` and `ls -l /usr/bin` scroll the console | 1,565,177 |
 | `sunview` | SunView with a console and a shelltool; the same listings in the shelltool | 815,766 |
+| `sunview-mouse` | SunView with the mouse: drag the shelltool down by its frame, hold the root menu open | 462,024 |
 | `openwin` | OpenWindows 2.0: xnews, olwm, a cmdtool, the File Manager | 586,576 |
 
 `setup-sunos.sh` runs qemu-sun3's unattended installer from a tree of links
@@ -44,6 +45,12 @@ pointer depends on timing.
 The guest runs at the host's pace, and the RTL makes card accesses slower,
 so processes can interleave differently in the two runs (the OpenWindows
 command streams do). The result must still be the same.
+
+Mouse steps are lines starting with `!` in `--keys` (`scripts/qemu-trace.py`).
+`!move` paces its 4-pixel steps a quarter of a second apart, because
+SunView accelerates the pointer by how many steps arrive together: sent
+faster, the slower RTL run let more steps pile up and the root menu opened
+a few pixels away from QEMU's.
 
 To find the command behind a difference, record the workload's register
 trace (`scripts/qemu-trace.py work/traces/openwin ...`, the same `--keys`),
@@ -92,6 +99,7 @@ MEM_DW = 64, HAS_POLY = 1 (`make -C cosim/rtl HAS_POLY=0` for the other):
 | scroll | identical | 15,320,699 | 222,470 | none |
 | sunos | identical | 22,960,146 | 222,470 | none |
 | sunview | identical | 21,511,943 | 270,907 | none |
+| sunview-mouse | identical | 14,704,040 | 270,907 | none |
 | openwin | identical but for the pointer | 14,536,026 | 222,470 | none |
 
 Clocks are the engine's at 0 wait states, after M8's throughput work (about

@@ -16,8 +16,13 @@
 # QEMU's -snapshot keeps unchanged.  --no-trace saves no .trace (long runs).
 #
 # A line starting with "!" is a mouse step instead of text: "!move DX DY"
-# (relative, sent in steps of at most 4 pixels), "!down B", "!up B",
-# "!click B", with B one of left, middle, right.  It may carry "@N " too.
+# (relative, in steps of at most 4 pixels, a quarter of a second apart so
+# that the guest reads each on its own: pointer acceleration depends on
+# how steps are grouped, so this keeps the pointer's path the same however
+# fast the guest runs), "!jump DX DY" (in large fast steps, for moving into
+# a corner, where the screen's edge stops the pointer anyway), "!down B",
+# "!up B", "!click B", with B one of left, middle, right.  It may carry
+# "@N " too.
 #
 #   OUT_PREFIX.trace   one register access per line (scripts/README: format)
 #   OUT_PREFIX.vram    QEMU's VRAM, 1 MiB
@@ -111,16 +116,17 @@ def send_keys(q, text):
 
 def mouse(q, cmd):
     w = cmd.split()
-    if w[0] == "move":
+    if w[0] in ("move", "jump"):
         dx, dy = int(w[1]), int(w[2])
+        step, pause = (4, 0.25) if w[0] == "move" else (100, 0.05)
         while dx or dy:
-            sx = max(-4, min(4, dx))
-            sy = max(-4, min(4, dy))
+            sx = max(-step, min(step, dx))
+            sy = max(-step, min(step, dy))
             q.cmd("input-send-event", events=[
                 {"type": "rel", "data": {"axis": "x", "value": sx}},
                 {"type": "rel", "data": {"axis": "y", "value": sy}}])
             dx, dy = dx - sx, dy - sy
-            time.sleep(0.05)
+            time.sleep(pause)
     elif w[0] in ("down", "up", "click"):
         for down in ([True, False] if w[0] == "click" else [w[0] == "down"]):
             q.cmd("input-send-event", events=[

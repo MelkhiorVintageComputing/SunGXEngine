@@ -368,8 +368,10 @@ hold direct VRAM accesses while `busy_o` is high, because OpenWindows writes
 VRAM right after FONT without waiting. Still to do for M7: workloads that use
 the mouse (menus, moving windows, xnews' lines and polygons). The SunView
 demos in `/usr/demo/sunview1` animate without end, so they cannot end in a
-screen to compare; `qemu-trace.py` now sends mouse moves and clicks
-(`!move`, `!click`) for such workloads.
+screen to compare. `qemu-trace.py` now sends mouse moves and clicks, and
+`sunview-mouse` drags the shelltool by its frame and holds the root menu
+open: identical to QEMU. Still to do: the mouse in OpenWindows (olwm's
+menus, moving windows, xnews' lines and polygons).
 
 M8 (first part), throughput and timing. A chunk's write is issued with the
 computation of its first word (the master reads WBUF a beat at a time, one

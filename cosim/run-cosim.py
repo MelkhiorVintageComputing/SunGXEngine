@@ -41,6 +41,17 @@ WORKLOADS = {
                         "echo shelltool -Wp 56 155 -Ws 648 564 >> /.sunview\\n"
                         "@15 sunview\\n"
                         "ls -l /etc\\nls -l /usr/bin\\n"],
+    # The mouse in SunView (qemu-trace.py's ! steps; SunView doubles 4-pixel
+    # moves): from the top-left corner to the shelltool's frame, drag it down
+    # with the middle button, then hold the root menu open over the background
+    "sunview-mouse": SUNOS + ["--keys", LOGIN +
+                              "echo shelltool -C -Wp 0 0 -Ws 670 70 > /.sunview\n"
+                              "echo shelltool -Wp 56 155 -Ws 648 564 >> /.sunview\n"
+                              "@15 sunview\n"
+                              "ls -l /etc\n"
+                              "!jump -1200 -1000\n!move 150 82\n"
+                              "!down middle\n!move 100 60\n!up middle\n"
+                              "!move 300 -100\n!down right\n"],
     # OpenWindows 2.0: xnews, olwm, a cmdtool and the File Manager
     "openwin": SUNOS + ["--keys", LOGIN + "setenv OPENWINHOME /usr/openwin\\n"
                         "@30 /usr/openwin/bin/openwin\\n"],
@@ -93,7 +104,7 @@ def main():
         if w not in WORKLOADS:
             ap.error(f"unknown workload {w}")
     a.workloads = a.workloads or DEFAULT
-    if any(w in ("sunos", "sunview", "openwin") for w in a.workloads) and not os.path.exists(DISK):
+    if any(w not in ("boot", "scroll") for w in a.workloads) and not os.path.exists(DISK):
         sys.exit(f"{DISK} missing: see cosim/README.md")
     if not os.path.exists(LIB):
         sys.exit(f"{LIB} missing: make -C cosim/rtl")

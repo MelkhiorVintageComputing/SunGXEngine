@@ -39,6 +39,9 @@ namespace rtb {
 #ifndef HAS_POLY
 #define HAS_POLY 0
 #endif
+#ifndef RTY_CLKS
+#define RTY_CLKS 0
+#endif
 
 struct EnvConfig {
   u64 sys_period_ps = 10 * NS;        // 100 MHz, the target sys_clk
@@ -75,6 +78,7 @@ class Env {
 
   bool has_sys() const { return HAS_SYS_REGS != 0; }
   bool has_poly() const { return HAS_POLY != 0; }
+  int rty_clks() const { return RTY_CLKS; }
   uint32_t vram_size() const { return 1u << cfg_.vram_log2; }
   // Byte address on the master bus of VRAM offset `off`.
   uint32_t fb_addr(uint32_t off) const { return cfg_.fb_base + off; }

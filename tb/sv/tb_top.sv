@@ -17,6 +17,7 @@ module tb_top #(
     parameter int CHUNK        = 32,
     parameter bit HAS_SYS_REGS = 1'b1,
     parameter bit HAS_POLY     = 1'b0,
+    parameter int RTY_CLKS     = 0,
     parameter int UNIT_CLKS    = 1
 ) (
     input  logic         clk,
@@ -33,6 +34,7 @@ module tb_top #(
     output logic [31:0]  dut_fbc_dat_o,
     output logic         dut_fbc_ack_o,
     output logic         dut_fbc_err_o,
+    output logic         dut_fbc_rty_o,
 
     input  logic         dut_sys_cyc_i,
     input  logic         dut_sys_stb_i,
@@ -87,13 +89,14 @@ module tb_top #(
 
   gxe_top #(
       .MEM_DW(MEM_DW), .VRAM_LOG2(VRAM_LOG2), .CHUNK(CHUNK),
-      .HAS_SYS_REGS(HAS_SYS_REGS), .HAS_POLY(HAS_POLY), .UNIT_CLKS(UNIT_CLKS)
+      .HAS_SYS_REGS(HAS_SYS_REGS), .HAS_POLY(HAS_POLY), .RTY_CLKS(RTY_CLKS),
+      .UNIT_CLKS(UNIT_CLKS)
   ) dut (
       .clk_i(clk), .rst_i(rst),
       .wbs_fbc_cyc_i(dut_fbc_cyc_i), .wbs_fbc_stb_i(dut_fbc_stb_i), .wbs_fbc_we_i(dut_fbc_we_i),
       .wbs_fbc_sel_i(dut_fbc_sel_i), .wbs_fbc_adr_i(dut_fbc_adr_i[10:0]),
       .wbs_fbc_dat_i(dut_fbc_dat_i), .wbs_fbc_dat_o(dut_fbc_dat_o),
-      .wbs_fbc_ack_o(dut_fbc_ack_o), .wbs_fbc_err_o(dut_fbc_err_o),
+      .wbs_fbc_ack_o(dut_fbc_ack_o), .wbs_fbc_err_o(dut_fbc_err_o), .wbs_fbc_rty_o(dut_fbc_rty_o),
       .wbs_sys_cyc_i(dut_sys_cyc_i), .wbs_sys_stb_i(dut_sys_stb_i), .wbs_sys_we_i(dut_sys_we_i),
       .wbs_sys_sel_i(dut_sys_sel_i), .wbs_sys_adr_i(dut_sys_adr_i[18:0]),
       .wbs_sys_dat_i(dut_sys_dat_i), .wbs_sys_dat_o(dut_sys_dat_o),

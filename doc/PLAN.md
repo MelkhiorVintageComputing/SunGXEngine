@@ -314,8 +314,18 @@ Each milestone starts by writing its tests as pending with real bodies.
 the regression against the reference model, in every `test-all`
 configuration: 32 tests covering registers, classification, rectangles,
 BLIT in all overlap directions, FONT COLOR1/COLOR8 write and read. Still open
-before M1 to M4 are done: playback of the PROM/`cg6_init` traces (§9 of
-gx-spec), access-log rules for fills, the pixrect sequences, and M1b.
+before M1 to M4 are done: M1b.
+
+Since then: `make qemu` builds the patched QEMU under `work/`, `make traces`
+records PROM 3.0.1's register traffic, and the `trace_` tests replay it.
+Both the boot and a scrolling console session end with VRAM identical to
+QEMU's, and every read matches QEMU and the model. The replay showed FONT
+accesses waiting up to 3.3 ms behind a clear or a scroll, which led to
+`RTY_CLKS` and retry-safe FONT reads (errata #8). Also added: the gx-spec 10
+recipes (text, wide bitmaps, stencils, upload/readback, pattern fill,
+NONOVERLAP, pixrect's fill), the §11 context switch, and memory traffic
+rules. Measured for M8: a full-screen fill takes 2.7 ms at 64 bits, about
+2 clocks per bus word.
 
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.

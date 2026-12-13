@@ -42,7 +42,14 @@ make wave T=<test>         # build/waves/<test>.vcd
 make lint                  # Verilator -Wall over 16 parameter sets: must stay silent
 make lint-icarus           # Icarus parse
 make synth                 # Yosys elaboration of every module
+make qemu                  # QEMU with the cg6 model, built under work/ (needs network once)
+make traces                # record PROM 3.0.1 traces into work/traces for the trace_ tests
 ```
+
+`trace_` tests replay QEMU's register traffic into the DUT and compare reads
+and the final VRAM with QEMU's. Without `work/traces` they log that and pass.
+The traces carry Sun's PROM font and stay in `work/`, uncommitted.
+`work/sbusfpga` is a shallow clone of SBusFPGA, for reference (M1b).
 
 ## Layout
 
@@ -59,7 +66,8 @@ make synth                 # Yosys elaboration of every module
 - `tb/cpp/gx_driver.*`: register access and gx-spec 10 recipes. With a mirror
   set, every FBC/TEC access goes to the model too and reads are compared.
 - `tb/cpp/gx_check.*`: VRAM comparison.
-- Tests: `tb/cpp/tests/test_*.cpp`, prefixes `infra_ layout_ reg_ draw_ blit_ font_`.
+- Tests: `tb/cpp/tests/test_*.cpp`, prefixes `infra_ layout_ reg_ draw_ blit_ font_
+  mem_ recipe_ bus_ trace_`.
 
 ## Conventions (as RD5480)
 

@@ -18,6 +18,7 @@ in §5, where the spec leaves room or the engine differs on purpose.
 | `HAS_SYS_REGS` | 1 | 0, 1 | include DAC, FHC and THC behind `wbs_sys` |
 | `HAS_TEC` | 1 | 0, 1 | store the TEC registers (context switches read them back) |
 | `HAS_POLY` | 0 | 0 | must stay 0 until M6 adds the rasteriser: with 0, quads that are not axis-aligned report DRAW_SOFTWARE |
+| `RTY_CLKS` | 0 | 0, or ≥ 2 | FBC slave: 0 waits as long as needed; otherwise an access that has waited this many clocks ends with RTY, without effect (§3) |
 | `FBID`, `FBC_REV`, `THC_REV` | `0x60`, 1, 1 | | identity seen by software (FHC.CONFIG, HCMISC.REV). 1/1 matches QEMU's cg6 |
 | `BT467` | 0 | 0, 1 | DAC answers Bt467 ID reads |
 | `UNIT_CLKS` | 17 | ≥ 1 | clocks per THC timing unit: one unit is 4 pixels at 1152×900, 66 Hz (pixel clock 92.94 MHz, so 17 clocks at 100 MHz is close enough for vblank pacing) |
@@ -28,7 +29,7 @@ All synchronous to `clk_i`. `rst_i` is synchronous and active high.
 
 | Group | Signals | Notes |
 |---|---|---|
-| `wbs_fbc_*` | 32-bit Wishbone B4 classic slave; `adr[10:0]` word address | FBC at card `0x700000` (words 0-1023), TEC at `0x701000` (words 1024-2047) |
+| `wbs_fbc_*` | 32-bit Wishbone B4 classic slave; `adr[10:0]` word address; ACK, ERR (never), RTY (only with `RTY_CLKS`) | FBC at card `0x700000` (words 0-1023), TEC at `0x701000` (words 1024-2047) |
 | `wbs_sys_*` | 32-bit Wishbone B4 classic slave; `adr[18:0]` word address | card `0x200000`-`0x3FFFFF`: DAC `0x200000`, FHC `0x300000`, THC `0x301000` |
 | `wbm_*` | Wishbone B4 classic master, `MEM_DW` data bits, `adr` in bus words | CTI incrementing bursts (`010`, last beat `111`); BTE always linear |
 | `fb_base_i` | 32 bits, byte address | where VRAM offset 0 is on the master bus; must be a multiple of `MEM_DW/8` (the low bits are ignored) |
@@ -74,6 +75,28 @@ Nothing holds the bus while drawing, except where the answer must wait:
 Writes to attribute registers while commands are queued are safe. Every
 command carries a snapshot of the attributes it was issued with, so a driver
 that changes FCOLOR right after DRAWSTATUS still gets the colour it asked for.
+
+**How long the waits last.** A FONT access waits for the commands queued
+ahead of it. Sun's software writes FONT without waiting for idle (gx-spec
+11). PROM 3.0.1 clears the screen and starts writing text at once, and the
+console scrolls with a near full-screen BLIT before each new line. Replaying
+the PROM's own register traces (`trace_` tests), single FONT accesses wait
+up to **2.7 ms** after a clear and **3.3 ms** after a scroll (64-bit bus,
+100 MHz, memory without wait states). A host bus with a timeout must not
+see that as an error:
+
+- **`RTY_CLKS = 0`** (default): the slave holds ACK. Fine for a bus with no
+  timeout, or one the integrator sets (Sun-3_FPGA).
+- **`RTY_CLKS = n`**: after *n* clocks the access ends with RTY and has no
+  effect. The bridge retries it (SBus: ACK_RERUN; 68020: retry). Set *n*
+  below the bridge's own timeout. SBusFPGA's gives up after about
+  50 SBus clocks (2 µs, so `RTY_CLKS` ≤ ~150 at 100 MHz).
+- **A host that abandons a cycle on its own** (drops CYC before ACK) is safe
+  for every wait: a waiting FONT write has no effect until its ACK. A COLOR8
+  FONT read asks for its pixels once and keeps them for the next FONT read.
+  The one race left is a host that gives up in the very clock ACK arrives:
+  the access has then taken effect and is repeated. `RTY_CLKS` avoids it,
+  because the slave decides when to stop.
 
 ## 4. Memory port
 

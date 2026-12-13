@@ -177,6 +177,7 @@ struct WbMasterPorts {
   uint32_t* dat_r = nullptr;  // slave -> master
   uint8_t* ack = nullptr;
   uint8_t* err = nullptr;
+  uint8_t* rty = nullptr;  // optional: the access is retried
 };
 
 class WbHost {
@@ -191,6 +192,14 @@ class WbHost {
   bool last_error() const { return err_; }
   bool last_timeout() const { return timeout_; }
   u64 timeout_ps = 10 * US;
+  // Like a bridge with its own timeout (SBusFPGA's gives up after ~50 SBus
+  // clocks and makes the host rerun): drop the cycle after this many clocks
+  // without ACK and start the access again.  0: wait.
+  int abort_after = 0;
+  // Clocks between a RTY or an abort and the retry.
+  int retry_gap = 2;
+  uint64_t retries() const { return retries_; }
+  uint64_t aborts() const { return aborts_; }
   // Bus cycles completed, for tests that count them.
   uint64_t cycles() const { return cycles_; }
 
@@ -199,7 +208,7 @@ class WbHost {
   void run_transaction();
   void deassert();
 
-  enum class St { Idle, Start, Wait };
+  enum class St { Idle, Gap, Start, Wait };
 
   Sim& sim_;
   WbMasterPorts p_;
@@ -210,6 +219,8 @@ class WbHost {
   bool err_ = false;
   bool timeout_ = false;
   uint64_t cycles_ = 0;
+  uint64_t retries_ = 0, aborts_ = 0;
+  int wait_ = 0, gap_ = 0;
 };
 
 }  // namespace rtb

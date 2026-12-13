@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CERN-OHL-S-2.0
+#
+# Record what a Sun-3/60 with a GX does to the card, in QEMU (built by
+# scripts/setup-qemu.sh), for the trace_ tests to replay into the RTL.
+#
+#   qemu-trace.py OUT_PREFIX [--keys "kb\n?\n"] [--settle 3] [--timeout 120]
+#
+# Boots PROM 3.0.1 headless with the cg6 trace events on, waits until the card
+# has been quiet for --settle seconds, optionally types --keys on QEMU's
+# keyboard (waiting for quiet after each line), then saves:
+#
+#   OUT_PREFIX.trace   one register access per line (scripts/README: format)
+#   OUT_PREFIX.vram    QEMU's VRAM, 1 MiB
+#   OUT_PREFIX.ppm     QEMU's screen
+#
+# Trace format, one access per line:
+#   W|R  BLOCK  OFFSET  SIZE  VALUE     (hex; BLOCK dac, fhc, fbc; OFFSET in
+#                                         the block's QEMU region; VALUE as a
+#                                         32-bit register value, big-endian
+#                                         lanes for byte accesses)
+# Consecutive identical reads (polling loops) are folded to two.
+
+import argparse
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+QEMU = os.path.join(ROOT, "work/qemu/build/qemu-system-m68k")
+PROM = os.path.join(ROOT, "work/roms/sun3_60_v3.0.1.bin")
+P4_BASE = 0xFF000000
+VRAM_OFF = 0x800000
+VRAM_SIZE = 1 << 20
+
+LINE = re.compile(
+    r"cg6_(read|write) (\w+) addr:0x([0-9a-f]+) val:0x([0-9a-f]+) size:(\d)")
+
+# QEMU's key names for send-key
+KEYS = {" ": "spc", "\n": "ret", "?": ("shift", "slash"), ".": "dot",
+        ",": "comma", "-": "minus", "/": "slash", "=": "equal"}
+
+
+class Qmp:
+    def __init__(self, path):
+        for _ in range(100):
+            try:
+                self.s = socket.socket(socket.AF_UNIX)
+                self.s.connect(path)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError("QMP socket did not appear")
+        self.f = self.s.makefile("rw")
+        self.f.readline()
+        self.cmd("qmp_capabilities")
+
+    def cmd(self, name, **args):
+        self.f.write(json.dumps({"execute": name, "arguments": args}) + "\n")
+        self.f.flush()
+        while True:
+            r = json.loads(self.f.readline())
+            if "return" in r or "error" in r:
+                if "error" in r:
+                    raise RuntimeError(f"{name}: {r['error']}")
+                return r["return"]
+
+
+def wait_quiet(log, settle, timeout):
+    t0 = time.time()
+    last, since = -1, time.time()
+    while time.time() - t0 < timeout:
+        n = os.path.getsize(log) if os.path.exists(log) else 0
+        if n != last:
+            last, since = n, time.time()
+        elif n > 0 and time.time() - since >= settle:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def send_keys(q, text):
+    for ch in text:
+        k = KEYS.get(ch, ch)
+        keys = list(k) if isinstance(k, tuple) else [k]
+        q.cmd("send-key", keys=[{"type": "qcode", "data": x} for x in keys])
+        time.sleep(0.05)
+
+
+def convert(log, out):
+    n_in = n_out = 0
+    prev, rep = None, 0
+    with open(log) as f, open(out, "w") as o:
+        for line in f:
+            m = LINE.search(line)
+            if not m:
+                continue
+            n_in += 1
+            rw, blk, addr, val, size = m.groups()
+            addr, val, size = int(addr, 16), int(val, 16), int(size)
+            # Reads log the whole register; writes the bytes written.
+            if size < 4:
+                sh = 8 * (4 - size - (addr & 3))
+                lanes = ((1 << (8 * size)) - 1) << sh
+                if rw == "read":
+                    val &= lanes
+                else:
+                    val = (val << sh) & lanes
+            key = (rw, blk, addr, val, size)
+            if rw == "read" and key == prev:
+                rep += 1
+                if rep >= 2:
+                    continue
+            else:
+                rep = 0
+            prev = key
+            o.write(f"{'W' if rw == 'write' else 'R'} {blk} {addr:04x} {size} {val & 0xffffffff:08x}\n")
+            n_out += 1
+    return n_in, n_out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out")
+    ap.add_argument("--keys", default="", help="typed after boot, \\n = return")
+    ap.add_argument("--settle", type=float, default=3.0)
+    ap.add_argument("--timeout", type=float, default=120.0)
+    a = ap.parse_args()
+    keys = a.keys.encode().decode("unicode_escape")
+
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="gxe-trace-")
+    qmp_path = os.path.join(tmp, "qmp")
+    log = os.path.join(tmp, "cg6.log")
+    cmd = [QEMU, "-M", "sun3,cg6=on", "-m", "4M", "-bios", PROM, "-nic", "none",
+           "-display", "none", "-serial", "null", "-serial", "null", "-serial", "null",
+           "-serial", "null", "-monitor", "none", "-qmp", f"unix:{qmp_path},server=on,wait=off",
+           "-trace", "cg6_read", "-trace", "cg6_write", "-D", log]
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
+    try:
+        q = Qmp(qmp_path)
+        if not wait_quiet(log, a.settle, a.timeout):
+            print("warning: the card never went quiet", file=sys.stderr)
+        for line in keys.splitlines(keepends=True):
+            send_keys(q, line)
+            wait_quiet(log, a.settle, a.timeout)
+        q.cmd("stop")
+        q.cmd("pmemsave", val=P4_BASE + VRAM_OFF, size=VRAM_SIZE, filename=a.out + ".vram")
+        q.cmd("screendump", filename=a.out + ".ppm")
+        q.cmd("quit")
+    finally:
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    n_in, n_out = convert(log, a.out + ".trace")
+    shutil.rmtree(tmp, ignore_errors=True)
+    print(f"{a.out}.trace: {n_out} accesses ({n_in} before folding polls)")
+
+
+if __name__ == "__main__":
+    main()

@@ -18,6 +18,13 @@
 // A DRAWSTATUS or BLITSTATUS read that finds the queues full reports FULL,
 // which software retries (gx-spec 10.1).
 //
+// The last two can last as long as the commands queued ahead: milliseconds
+// behind a full-screen fill.  With RTY_CLKS > 0, an access that has waited
+// that long ends with RTY instead, without any effect, for a bridge to turn
+// into a retry (SBus rerun, 68020 retry).  A FONT read's pixels, once asked
+// for, are kept for the next FONT read, so a retried (or abandoned) read
+// neither asks twice nor loses its result.
+//
 // Registers are 32-bit (FBC manual ch.2): a write with SEL other than 1111 is
 // acknowledged and ignored.
 
@@ -25,8 +32,10 @@ module gxe_fbc #(
     parameter int CQ_DEPTH = 16,     // command queue
     parameter int AQ_DEPTH = 16,     // attribute-set queue
     parameter bit HAS_TEC  = 1'b1,   // TEC registers stored (context switches)
-    parameter bit HAS_POLY = 1'b0    // the engine draws any quad; else only
+    parameter bit HAS_POLY = 1'b0,   // the engine draws any quad; else only
                                      // axis-aligned ones, the rest DRAW_SOFTWARE
+    parameter int RTY_CLKS = 0       // answer RTY after this many clocks of
+                                     // waiting; 0: wait as long as it takes
 ) (
     input  logic                       clk_i,
     input  logic                       rst_i,
@@ -41,6 +50,7 @@ module gxe_fbc #(
     output logic [31:0]                wbs_dat_o,
     output logic                       wbs_ack_o,
     output logic                       wbs_err_o,
+    output logic                       wbs_rty_o,
 
     input  logic [31:0]                config_i,    // FHC.CONFIG (FBC+0 alias, RES)
     input  logic                       vblank_i,    // one clock at each vertical blank
@@ -282,10 +292,11 @@ module gxe_fbc #(
   // DATA00-63 are two 32-bit words each: VDC.TYPE = INTERNAL1 reaches the
   // second, every other view the first.  That is enough for a context switch
   // to save and restore them (gx-spec 11); the formats are M11.
+  logic        ack_q, rty_q;   // the slave's handshake (below)
   logic [31:0] tec_data [128];
   logic [6:0]  tec_idx;
   logic        tec_we;
-  assign tec_we  = wbs_cyc_i && wbs_stb_i && !ack_q && !fontr_wait_q && wbs_we_i &&
+  assign tec_we  = wbs_cyc_i && wbs_stb_i && !ack_q && !rty_q && wbs_we_i &&
                    wbs_sel_i == 4'hf && wbs_adr_i[10] && wbs_adr_i[9:6] == 4'h1;
   assign tec_idx = {tec_vdc_q[gxe_pkg::VDC_TYPE +: 3] == gxe_pkg::VDC_TYPE_INTERNAL1, wbs_adr_i[5:0]};
 
@@ -294,11 +305,18 @@ module gxe_fbc #(
   end
 
   // ---- the slave --------------------------------------------------------------
-  logic        ack_q;
   logic [31:0] dat_q;
   logic [1:0]  settle_q;
+  // FONT read: pixels asked for (fontr_wait_q), then held until a FONT read
+  // takes them (fontr_have_q).
+  logic        fontr_have_q;
+  logic [31:0] fontr_dat_q;
+  // Clocks the current access has waited; with RTY_CLKS, when it gives up.
+  localparam int WAIT_W = RTY_CLKS > 1 ? $clog2(RTY_CLKS) : 1;
+  logic [WAIT_W-1:0] wait_q;
+  wire        give_up = RTY_CLKS != 0 && int'(wait_q) >= RTY_CLKS - 1;
 
-  wire        req   = wbs_cyc_i && wbs_stb_i && !ack_q;
+  wire        req   = wbs_cyc_i && wbs_stb_i && !ack_q && !rty_q;
   wire        tec   = wbs_adr_i[10];
   wire [11:0] off   = {wbs_adr_i[9:0], 2'b00};
   wire        full_word = wbs_sel_i == 4'hf;
@@ -394,6 +412,8 @@ module gxe_fbc #(
     logic [31:0] v, nv;
     logic [1:0] i;
     ack_q    <= 1'b0;
+    rty_q    <= 1'b0;
+    if (!req) wait_q <= '0;
     cq_push  <= 1'b0;
     aq_push  <= 1'b0;
     if (settle_q != '0) settle_q <= settle_q - 2'd1;
@@ -405,17 +425,13 @@ module gxe_fbc #(
       dirty_q <= 1'b1;
     end
 
-    if (fontr_wait_q) begin
-      if (fontr_valid_i) begin
-        fontr_wait_q <= 1'b0;
-        dat_q <= fontr_data_i;
-        ack_q <= 1'b1;
-        x_q[0] <= x_q[0] + autoincx_q;
-        x_q[1] <= x_q[1] + autoincx_q;
-        y_q[0] <= y_q[0] + autoincy_q;
-        settle_q <= 2'(SETTLE);
-      end
-    end else if (req && wbs_we_i) begin
+    if (fontr_wait_q && fontr_valid_i) begin
+      fontr_wait_q <= 1'b0;
+      fontr_have_q <= 1'b1;
+      fontr_dat_q  <= fontr_data_i;
+    end
+
+    if (req && wbs_we_i) begin
       // ---------------------------------------------------------------- write
       v = wbs_dat_i;
       if (!full_word) begin
@@ -429,6 +445,12 @@ module gxe_fbc #(
       end else if (off == gxe_pkg::FBC_FONT) begin
         if (!(font_pick || mode_unimpl) && !can_push) begin
           // wait for room
+          if (give_up) begin
+            rty_q  <= 1'b1;
+            wait_q <= '0;
+          end else begin
+            wait_q <= wait_q + 1'b1;
+          end
         end else begin
           ack_q <= 1'b1;
           if (font_pick) begin
@@ -571,15 +593,33 @@ module gxe_fbc #(
         if (!font_color8) begin
           ack_q <= 1'b1;
           dat_q <= '0;
-        end else if (can_push) begin
-          fontr_wait_q <= 1'b1;
-          cq_push <= 1'b1;
-          aq_push <= dirty_q;
-          cq_in.kind     <= gxe_pkg::CMD_FONTR;
-          cq_in.new_attr <= dirty_q;
-          cq_in.x        <= {32'h0, sat16(x_q[1]), sat16(x_q[0])};
-          cq_in.y        <= {48'h0, sat16(y_q[0])};
-          cq_in.data     <= '0;
+        end else if (fontr_have_q) begin
+          // the pixels are here: deliver, and only now step on
+          fontr_have_q <= 1'b0;
+          ack_q <= 1'b1;
+          dat_q <= fontr_dat_q;
+          wait_q <= '0;
+          x_q[0] <= x_q[0] + autoincx_q;
+          x_q[1] <= x_q[1] + autoincx_q;
+          y_q[0] <= y_q[0] + autoincy_q;
+          settle_q <= 2'(SETTLE);
+        end else begin
+          if (!fontr_wait_q && can_push) begin
+            fontr_wait_q <= 1'b1;
+            cq_push <= 1'b1;
+            aq_push <= dirty_q;
+            cq_in.kind     <= gxe_pkg::CMD_FONTR;
+            cq_in.new_attr <= dirty_q;
+            cq_in.x        <= {32'h0, sat16(x_q[1]), sat16(x_q[0])};
+            cq_in.y        <= {48'h0, sat16(y_q[0])};
+            cq_in.data     <= '0;
+          end
+          if (give_up) begin
+            rty_q  <= 1'b1;
+            wait_q <= '0;
+          end else begin
+            wait_q <= wait_q + 1'b1;
+          end
         end
       end else begin
         ack_q <= 1'b1;
@@ -589,6 +629,10 @@ module gxe_fbc #(
 
     if (rst_i) begin
       ack_q <= 1'b0;
+      rty_q <= 1'b0;
+      wait_q <= '0;
+      fontr_have_q <= 1'b0;
+      fontr_dat_q <= '0;
       dat_q <= '0;
       settle_q <= '0;
       cq_push <= 1'b0;
@@ -625,5 +669,6 @@ module gxe_fbc #(
   assign wbs_dat_o = dat_q;
   assign wbs_ack_o = ack_q;
   assign wbs_err_o = 1'b0;
+  assign wbs_rty_o = rty_q;
 
 endmodule

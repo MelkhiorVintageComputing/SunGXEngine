@@ -21,6 +21,7 @@ module gxe_top #(
     parameter bit         HAS_SYS_REGS = 1'b1,
     parameter bit         HAS_TEC      = 1'b1,
     parameter bit         HAS_POLY     = 1'b0,
+    parameter int         RTY_CLKS     = 0,        // 0: wait; else RTY after that many clocks
     parameter logic [7:0] FBID         = 8'h60,
     parameter logic [3:0] FBC_REV      = 4'd1,
     parameter logic [3:0] THC_REV      = 4'd1,
@@ -39,6 +40,7 @@ module gxe_top #(
     output logic [31:0]                   wbs_fbc_dat_o,
     output logic                          wbs_fbc_ack_o,
     output logic                          wbs_fbc_err_o,
+    output logic                          wbs_fbc_rty_o,
 
     input  logic                          wbs_sys_cyc_i,
     input  logic                          wbs_sys_stb_i,
@@ -136,12 +138,14 @@ module gxe_top #(
   logic [31:0]    fontr_data;
 
   gxe_fbc #(
-      .CQ_DEPTH(CQ_DEPTH), .AQ_DEPTH(AQ_DEPTH), .HAS_TEC(HAS_TEC), .HAS_POLY(HAS_POLY)
+      .CQ_DEPTH(CQ_DEPTH), .AQ_DEPTH(AQ_DEPTH), .HAS_TEC(HAS_TEC), .HAS_POLY(HAS_POLY),
+      .RTY_CLKS(RTY_CLKS)
   ) u_fbc (
       .clk_i(clk_i), .rst_i(rst_i),
       .wbs_cyc_i(wbs_fbc_cyc_i), .wbs_stb_i(wbs_fbc_stb_i), .wbs_we_i(wbs_fbc_we_i),
       .wbs_sel_i(wbs_fbc_sel_i), .wbs_adr_i(wbs_fbc_adr_i), .wbs_dat_i(wbs_fbc_dat_i),
       .wbs_dat_o(wbs_fbc_dat_o), .wbs_ack_o(wbs_fbc_ack_o), .wbs_err_o(wbs_fbc_err_o),
+      .wbs_rty_o(wbs_fbc_rty_o),
       .config_i(config_w), .vblank_i(vblank_w),
       .cmd_valid_o(cmd_valid), .cmd_o(cmd), .cmd_pop_i(cmd_pop),
       .attr_o(attr), .attr_pop_i(attr_pop),

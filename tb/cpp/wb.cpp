@@ -182,6 +182,9 @@ void WbHost::tick() {
   switch (st_) {
     case St::Idle:
       break;
+    case St::Gap:
+      if (--gap_ <= 0) st_ = St::Start;
+      break;
     case St::Start:
       *p_.cyc = 1;
       *p_.stb = 1;
@@ -190,6 +193,7 @@ void WbHost::tick() {
       *p_.adr = adr_ >> 2;      // the bus carries a word address
       *p_.dat_w = wdata_;
       st_ = St::Wait;
+      wait_ = 0;
       break;
     case St::Wait:
       if (*p_.err) {
@@ -202,6 +206,16 @@ void WbHost::tick() {
         deassert();
         st_ = St::Idle;
         cycles_++;
+      } else if (p_.rty && *p_.rty) {
+        retries_++;
+        deassert();
+        gap_ = retry_gap;
+        st_ = St::Gap;
+      } else if (abort_after > 0 && ++wait_ >= abort_after) {
+        aborts_++;
+        deassert();
+        gap_ = retry_gap;
+        st_ = St::Gap;
       }
       break;
   }

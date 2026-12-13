@@ -73,6 +73,7 @@ void Env::bind_models() {
   rp.dat_r = &d->dut_fbc_dat_o;
   rp.ack = &d->dut_fbc_ack_o;
   rp.err = &d->dut_fbc_err_o;
+  rp.rty = &d->dut_fbc_rty_o;
   fbc_.reset(new WbHost(*sim_, sysclk_, rp));
 
   WbMasterPorts sp;

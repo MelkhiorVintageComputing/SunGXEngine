@@ -41,6 +41,7 @@ void RefGx::reset() {
   fcolor_ = bcolor_ = planemask_ = pixelmask_ = 0;
   rasterop_ = (2u << 30) | (2u << 28) | (2u << 26) | (1u << 24);
   alignx_ = aligny_ = 0;
+  pattalign_ = 0;
   for (auto& p : pattern_) p = 0;
   tec_mv_ = tec_clip_ = tec_vdc_ = 0;
   for (auto& c : tec_cmd_) c = 0;
@@ -366,17 +367,19 @@ void RefGx::write(uint32_t off, uint32_t v) {
     case GX_FBC_CLIPMINY: clipminy_ = int32_t(v); break;
     case GX_FBC_CLIPMAXX: clipmaxx_ = int32_t(v); break;
     case GX_FBC_CLIPMAXY: clipmaxy_ = int32_t(v); break;
-    case GX_FBC_FCOLOR: fcolor_ = v & 0xff; break;
-    case GX_FBC_BCOLOR: bcolor_ = v & 0xff; break;
+    // errata #11: the whole word is kept, the colour is bits 7:0
+    case GX_FBC_FCOLOR: fcolor_ = v; break;
+    case GX_FBC_BCOLOR: bcolor_ = v; break;
     case GX_FBC_RASTEROP: {
       uint32_t r = 0;
       for (int s = 22; s <= 30; s += 2) r |= merge2(field(rasterop_, s, 2), field(v, s, 2)) << s;
       rasterop_ = r | (v & 0x3ffff);
       break;
     }
-    case GX_FBC_PLANEMASK: planemask_ = v & 0xff; break;
+    case GX_FBC_PLANEMASK: planemask_ = v; break;
     case GX_FBC_PIXELMASK: pixelmask_ = v; break;
     case GX_FBC_PATTALIGN:
+      pattalign_ = v;
       alignx_ = field(v, 16, 4);
       aligny_ = field(v, 0, 4);
       break;
@@ -454,7 +457,7 @@ uint32_t RefGx::read(uint32_t off) {
     case GX_FBC_RASTEROP: return rasterop_;
     case GX_FBC_PLANEMASK: return planemask_;
     case GX_FBC_PIXELMASK: return pixelmask_;
-    case GX_FBC_PATTALIGN: return alignx_ << 16 | aligny_;
+    case GX_FBC_PATTALIGN: return pattalign_;
     default:
       if (off >= 0x080 && off < 0x0c0 && !(off & 8))
         return uint32_t((off & 4 ? y_ : x_)[(off >> 4) & 3]);

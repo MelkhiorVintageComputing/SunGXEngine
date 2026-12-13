@@ -357,6 +357,14 @@ co-simulation reads match QEMU's FBC everywhere (errata #7 needs
 There is no test window (errata #9). Still open for M6's exit: pixrect's
 scan-line fill is not available to compare against (errata #10).
 
+M7, first part: `cosim/setup-sunos.sh` installs SunOS 4.1.1 with
+qemu-sun3's unattended installer, under `work/`. The `sunos` (console) and
+`sunview` (shelltool) workloads end with screen and VRAM identical to
+QEMU's own FBC: 1.6 and 0.8 million accesses, with no register read that
+differs. SunView found errata #11 (FCOLOR, BCOLOR, PLANEMASK and PATTALIGN
+now keep all 32 bits). Still to do for M7: OpenWindows, and workloads that
+use the mouse (menus, moving windows).
+
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.
 

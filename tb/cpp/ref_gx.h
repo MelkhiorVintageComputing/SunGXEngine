@@ -72,7 +72,7 @@ class RefGx {
   int32_t rastoffx_, rastoffy_, autoincx_, autoincy_;
   int32_t clipminx_, clipminy_, clipmaxx_, clipmaxy_;
   uint32_t fcolor_, bcolor_, planemask_, pixelmask_, rasterop_;
-  uint32_t alignx_, aligny_;
+  uint32_t alignx_, aligny_, pattalign_;
   uint32_t pattern_[8];
   uint32_t tec_mv_, tec_clip_, tec_vdc_, tec_cmd_[4];
   uint32_t tec_data_[2][64];

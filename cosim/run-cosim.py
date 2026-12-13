@@ -6,7 +6,10 @@
 # the screens and the VRAM.  The RTL run also has GXE_RTL_CHECK on: QEMU's
 # FBC runs alongside it and register reads that differ are listed.
 #
-#   cosim/run-cosim.py [boot|scroll ...]     default: both
+#   cosim/run-cosim.py [WORKLOAD ...]     default: boot scroll
+#
+# The SunOS workloads boot work/sunos/disks/sunos411.img (see
+# cosim/README.md for how it is made); QEMU's -snapshot keeps it unchanged.
 #
 # Needs make qemu (which applies cosim/qemu-patches) and
 # make -C cosim/rtl.  Results in work/runs/<workload>-{ref,rtl}.*
@@ -23,10 +26,23 @@ LIB = os.path.join(ROOT, "work/lib/libgxertl.so")
 RUNS = os.path.join(ROOT, "work/runs")
 TRACE = os.path.join(ROOT, "scripts/qemu-trace.py")
 
+DISK = os.path.join(ROOT, "work/sunos/disks/sunos411.img")
+SUNOS = ["--disk", DISK, "--mem", "24M", "--no-trace", "--settle", "4"]
+LOGIN = "@20 b sd()\\n@6 root\\n"
 WORKLOADS = {
     "boot": [],
     "scroll": ["--keys", "kb\\n" * 12],     # 12 unknown commands: the screen scrolls
+    # SunOS 4.1.1 console: boot, log in, two listings that scroll
+    "sunos": SUNOS + ["--keys", LOGIN + "ls -l /\\nls -l /usr/bin\\n"],
+    # SunView with a console and a shelltool (no clock: it would differ),
+    # listings typed into the shelltool, which is under the pointer
+    "sunview": SUNOS + ["--keys", LOGIN +
+                        "echo shelltool -C -Wp 0 0 -Ws 670 70 > /.sunview\\n"
+                        "echo shelltool -Wp 56 155 -Ws 648 564 >> /.sunview\\n"
+                        "@15 sunview\\n"
+                        "ls -l /etc\\nls -l /usr/bin\\n"],
 }
+DEFAULT = ["boot", "scroll"]
 
 # Differences known and explained (doc/errata.md), as (register, bits).
 KNOWN = {
@@ -41,7 +57,7 @@ def run(name, rtl):
     if rtl:
         env["GXE_RTL"] = LIB
         env["GXE_RTL_CHECK"] = "1"
-    p = subprocess.run([sys.executable, TRACE, out, "--timeout", "900"] + WORKLOADS[name],
+    p = subprocess.run([sys.executable, TRACE, out, "--timeout", "1800"] + WORKLOADS[name],
                        env=env, capture_output=True, text=True)
     if p.returncode:
         sys.exit(f"{name}: QEMU run failed:\n{p.stdout}{p.stderr}")
@@ -55,7 +71,9 @@ def main():
     for w in a.workloads:
         if w not in WORKLOADS:
             ap.error(f"unknown workload {w}")
-    a.workloads = a.workloads or list(WORKLOADS)
+    a.workloads = a.workloads or DEFAULT
+    if any(w in ("sunos", "sunview") for w in a.workloads) and not os.path.exists(DISK):
+        sys.exit(f"{DISK} missing: see cosim/README.md")
     if not os.path.exists(LIB):
         sys.exit(f"{LIB} missing: make -C cosim/rtl")
     hdr = os.path.join(ROOT, "work/qemu/hw/display/gxe_rtl.h")

@@ -5,10 +5,15 @@
 # scripts/setup-qemu.sh), for the trace_ tests to replay into the RTL.
 #
 #   qemu-trace.py OUT_PREFIX [--keys "kb\n?\n"] [--settle 3] [--timeout 120]
+#                 [--disk IMG] [--mem 24M] [--no-trace]
 #
 # Boots PROM 3.0.1 headless with the cg6 trace events on, waits until the card
 # has been quiet for --settle seconds, optionally types --keys on QEMU's
 # keyboard (waiting for quiet after each line), then saves:
+#
+# A line of --keys may start with "@N " to wait for N seconds of quiet after
+# it instead of --settle.  --disk boots with a SCSI disk at target 0, which
+# QEMU's -snapshot keeps unchanged.  --no-trace saves no .trace (long runs).
 #
 #   OUT_PREFIX.trace   one register access per line (scripts/README: format)
 #   OUT_PREFIX.vram    QEMU's VRAM, 1 MiB
@@ -43,8 +48,14 @@ LINE = re.compile(
     r"cg6_(read|write) (\w+) addr:0x([0-9a-f]+) val:0x([0-9a-f]+) size:(\d)")
 
 # QEMU's key names for send-key
-KEYS = {" ": "spc", "\n": "ret", "?": ("shift", "slash"), ".": "dot",
-        ",": "comma", "-": "minus", "/": "slash", "=": "equal"}
+KEYS = {" ": "spc", "\n": "ret", "\t": "tab", ".": "dot", ",": "comma",
+        "-": "minus", "/": "slash", "=": "equal", ";": "semicolon",
+        "'": "apostrophe", "`": "grave_accent", "[": "bracket_left",
+        "]": "bracket_right", "\\": "backslash"}
+for _plain, _shifted in zip("1234567890-=;',./`[]\\", '!@#$%^&*()_+:"<>?~{}|'):
+    KEYS[_shifted] = ("shift", KEYS.get(_plain, _plain))
+for _c in "abcdefghijklmnopqrstuvwxyz":
+    KEYS[_c.upper()] = ("shift", _c)
 
 
 class Qmp:
@@ -132,6 +143,9 @@ def main():
     ap.add_argument("--keys", default="", help="typed after boot, \\n = return")
     ap.add_argument("--settle", type=float, default=3.0)
     ap.add_argument("--timeout", type=float, default=120.0)
+    ap.add_argument("--disk", help="SCSI disk image, target 0, kept unchanged")
+    ap.add_argument("--mem", default="4M")
+    ap.add_argument("--no-trace", action="store_true", help="save no .trace")
     a = ap.parse_args()
     keys = a.keys.encode().decode("unicode_escape")
 
@@ -139,18 +153,25 @@ def main():
     tmp = tempfile.mkdtemp(prefix="gxe-trace-")
     qmp_path = os.path.join(tmp, "qmp")
     log = os.path.join(tmp, "cg6.log")
-    cmd = [QEMU, "-M", "sun3,cg6=on", "-m", "4M", "-bios", PROM, "-nic", "none",
+    cmd = [QEMU, "-M", "sun3,cg6=on", "-m", a.mem, "-bios", PROM, "-nic", "none",
            "-display", "none", "-serial", "null", "-serial", "null", "-serial", "null",
            "-serial", "null", "-monitor", "none", "-qmp", f"unix:{qmp_path},server=on,wait=off",
            "-trace", "cg6_read", "-trace", "cg6_write", "-D", log]
+    if a.disk:
+        cmd += ["-drive", f"file={a.disk},format=raw", "-snapshot"]
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
     try:
         q = Qmp(qmp_path)
         if not wait_quiet(log, a.settle, a.timeout):
             print("warning: the card never went quiet", file=sys.stderr)
         for line in keys.splitlines(keepends=True):
+            settle = a.settle
+            m = re.match(r"@([0-9.]+) ", line)
+            if m:
+                settle, line = float(m[1]), line[m.end():]
             send_keys(q, line)
-            wait_quiet(log, a.settle, a.timeout)
+            if not wait_quiet(log, settle, a.timeout):
+                print(f"warning: the card never went quiet after {line!r}", file=sys.stderr)
         q.cmd("stop")
         q.cmd("pmemsave", val=P4_BASE + VRAM_OFF, size=VRAM_SIZE, filename=a.out + ".vram")
         q.cmd("screendump", filename=a.out + ".ppm")
@@ -160,9 +181,14 @@ def main():
             p.wait(timeout=10)
         except subprocess.TimeoutExpired:
             p.kill()
-    n_in, n_out = convert(log, a.out + ".trace")
+    if a.no_trace:
+        with open(log) as f:
+            n = sum(1 for line in f if LINE.search(line))
+        print(f"{a.out}: {n} card accesses")
+    else:
+        n_in, n_out = convert(log, a.out + ".trace")
+        print(f"{a.out}.trace: {n_out} accesses ({n_in} before folding polls)")
     shutil.rmtree(tmp, ignore_errors=True)
-    print(f"{a.out}.trace: {n_out} accesses ({n_in} before folding polls)")
 
 
 if __name__ == "__main__":

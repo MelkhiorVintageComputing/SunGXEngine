@@ -2,9 +2,9 @@
 
 The regression in `tb/` checks the engine against a model written from the
 spec. This checks it inside the machine: QEMU's Sun-3/60 with a GX, running
-Sun's PROM 3.0.1, with the Verilated SunGXEngine as the card's FBC and TEC
-(after RD5480's `cosim/`). The screen must end up identical to the one
-QEMU's own FBC draws.
+Sun's PROM 3.0.1, SunOS 4.1.1 and SunView, with the Verilated SunGXEngine as
+the card's FBC and TEC (after RD5480's `cosim/`). The screen must end up
+identical to the one QEMU's own FBC draws.
 
 This loop is separate and slower, and not part of `make test`. Nothing in
 `src/` or `tb/` depends on it.
@@ -13,14 +13,24 @@ This loop is separate and slower, and not part of `make test`. Nothing in
 
 ```sh
 make qemu                       # QEMU under work/, with cosim/qemu-patches applied
-make cosim                      # the library, its self test, then both workloads
-cosim/run-cosim.py scroll       # one workload
+make cosim                      # the library, its self test, then boot and scroll
+cosim/setup-sunos.sh            # once: SunOS 4.1.1 on work/sunos/disks/sunos411.img
+cosim/run-cosim.py sunos sunview
 ```
 
-| Workload | What | Accesses |
+| Workload | What | FBC/TEC accesses |
 |---|---|--:|
 | `boot` | PROM 3.0.1 to the banner and the `>` prompt | 43,023 |
 | `scroll` | then `kb` typed 12 times: the console scrolls | 340,866 |
+| `sunos` | SunOS 4.1.1 boots, root logs in, `ls -l /` and `ls -l /usr/bin` scroll the console | 1,565,177 |
+| `sunview` | SunView with a console and a shelltool; the same listings in the shelltool | 815,766 |
+
+`setup-sunos.sh` runs qemu-sun3's unattended installer from a tree of links
+in `work/sunos`, so that nothing is written into `Inputs/`. The SunOS
+workloads boot the disk with QEMU's `-snapshot`: every run starts from the
+same disk. They type on QEMU's keyboard and wait for the card to be quiet
+after each line. SunView gets a `.sunview` without the clock, whose hands
+would differ between the two runs.
 
 Each workload runs twice: with QEMU's FBC (`work/runs/<w>-ref.*`) and with the
 RTL (`<w>-rtl.*`). Each run leaves `.ppm` (the screen), `.vram` and `.trace`.
@@ -63,8 +73,13 @@ MEM_DW = 64, HAS_POLY = 1 (`make -C cosim/rtl HAS_POLY=0` for the other):
 
 | Workload | Screen and VRAM vs QEMU | Clocks | Longest access | Reads that differ |
 |---|---|--:|--:|---|
-| boot | identical | 921,278 | 274,507 | none |
-| scroll | identical | 22,722,853 | 333,701 | none |
+| boot | identical | 921,284 | 274,507 | none |
+| scroll | identical | 22,722,855 | 333,701 | none |
+| sunos | identical | 32,000,472 | 333,701 | none |
+| sunview | identical | 29,845,142 | 408,607 | none |
+
+The four take 9 minutes together. The SunView run found errata #11
+(undefined register bits read back).
 
 With HAS_POLY = 0, STATUS differs 1,226 and 9,742 times in its DRAW_HW/SW
 bits (errata #7); screens and VRAM are identical either way.

@@ -86,9 +86,9 @@ module gxe_fbc #(
   logic [31:0] y_q [4];
   logic [31:0] rastoffx_q, rastoffy_q, autoincx_q, autoincy_q;
   logic [31:0] clipminx_q, clipminy_q, clipmaxx_q, clipmaxy_q;
-  logic [7:0]  fcolor_q, bcolor_q, planemask_q;
+  // Whole words, as written (errata #11); the engine takes the defined bits.
+  logic [31:0] fcolor_q, bcolor_q, planemask_q, pattalign_q;
   logic [31:0] rasterop_q, pixelmask_q;
-  logic [3:0]  alignx_q, aligny_q;
   logic [255:0] pattern_q;
   logic [31:0] tec_mv_q, tec_clip_q, tec_vdc_q;
   logic [31:0] tec_cmd_q [4];
@@ -288,12 +288,13 @@ module gxe_fbc #(
     attr_now.data_mode = m_data_q;
     attr_now.bwrite0   = m_bw0_q != gxe_pkg::BWRITE_DIS;
     attr_now.rasterop  = rasterop_q;
-    attr_now.fcolor    = fcolor_q;
-    attr_now.bcolor    = bcolor_q;
-    attr_now.planemask = planemask_q;
+    attr_now.fcolor    = fcolor_q[7:0];
+    attr_now.bcolor    = bcolor_q[7:0];
+    attr_now.planemask = planemask_q[7:0];
     attr_now.pixelmask = pixelmask_q;
-    attr_now.alignx    = alignx_q;
-    attr_now.aligny    = aligny_q;
+    // pixrect writes 16 into these 4-bit fields (gx-spec 3.9)
+    attr_now.alignx    = pattalign_q[gxe_pkg::PATT_ALIGNX +: 4];
+    attr_now.aligny    = pattalign_q[gxe_pkg::PATT_ALIGNY +: 4];
     attr_now.pattern   = pattern_q;
     attr_now.clipminx  = sat16(clipminx_q);
     attr_now.clipminy  = sat16(clipminy_q);
@@ -402,12 +403,12 @@ module gxe_fbc #(
         gxe_pkg::FBC_CLIPMINY:   rd_val = clipminy_q;
         gxe_pkg::FBC_CLIPMAXX:   rd_val = clipmaxx_q;
         gxe_pkg::FBC_CLIPMAXY:   rd_val = clipmaxy_q;
-        gxe_pkg::FBC_FCOLOR:     rd_val = {24'h0, fcolor_q};
-        gxe_pkg::FBC_BCOLOR:     rd_val = {24'h0, bcolor_q};
+        gxe_pkg::FBC_FCOLOR:     rd_val = fcolor_q;
+        gxe_pkg::FBC_BCOLOR:     rd_val = bcolor_q;
         gxe_pkg::FBC_RASTEROP:   rd_val = rasterop_q;
-        gxe_pkg::FBC_PLANEMASK:  rd_val = {24'h0, planemask_q};
+        gxe_pkg::FBC_PLANEMASK:  rd_val = planemask_q;
         gxe_pkg::FBC_PIXELMASK:  rd_val = pixelmask_q;
-        gxe_pkg::FBC_PATTALIGN:  rd_val = {12'h0, alignx_q, 12'h0, aligny_q};
+        gxe_pkg::FBC_PATTALIGN:  rd_val = pattalign_q;
         default: begin
           if (off[11:6] == 6'b0000_10 && !off[3])             // X0..X3, Y0..Y3
             rd_val = off[2] ? y_q[off[5:4]] : x_q[off[5:4]];
@@ -555,8 +556,8 @@ module gxe_fbc #(
             gxe_pkg::FBC_CLIPMINY:   begin clipminy_q <= v; dirty_q <= 1'b1; end
             gxe_pkg::FBC_CLIPMAXX:   begin clipmaxx_q <= v; dirty_q <= 1'b1; end
             gxe_pkg::FBC_CLIPMAXY:   begin clipmaxy_q <= v; dirty_q <= 1'b1; end
-            gxe_pkg::FBC_FCOLOR:     begin fcolor_q <= v[7:0]; dirty_q <= 1'b1; end
-            gxe_pkg::FBC_BCOLOR:     begin bcolor_q <= v[7:0]; dirty_q <= 1'b1; end
+            gxe_pkg::FBC_FCOLOR:     begin fcolor_q <= v; dirty_q <= 1'b1; end
+            gxe_pkg::FBC_BCOLOR:     begin bcolor_q <= v; dirty_q <= 1'b1; end
             gxe_pkg::FBC_RASTEROP: begin
               rasterop_q[31:30] <= merge2(rasterop_q[31:30], v[31:30]);
               rasterop_q[29:28] <= merge2(rasterop_q[29:28], v[29:28]);
@@ -567,14 +568,9 @@ module gxe_fbc #(
               rasterop_q[17:0]  <= v[17:0];
               dirty_q <= 1'b1;
             end
-            gxe_pkg::FBC_PLANEMASK:  begin planemask_q <= v[7:0]; dirty_q <= 1'b1; end
+            gxe_pkg::FBC_PLANEMASK:  begin planemask_q <= v; dirty_q <= 1'b1; end
             gxe_pkg::FBC_PIXELMASK:  begin pixelmask_q <= v; dirty_q <= 1'b1; end
-            gxe_pkg::FBC_PATTALIGN: begin
-              // pixrect writes 16 into these 4-bit fields (gx-spec 3.9)
-              alignx_q <= v[gxe_pkg::PATT_ALIGNX +: 4];
-              aligny_q <= v[gxe_pkg::PATT_ALIGNY +: 4];
-              dirty_q <= 1'b1;
-            end
+            gxe_pkg::FBC_PATTALIGN:  begin pattalign_q <= v; dirty_q <= 1'b1; end
             default: begin
               if (off[11:6] == 6'b0000_10 && !off[3]) begin
                 if (off[2]) y_q[off[5:4]] <= v;
@@ -687,7 +683,7 @@ module gxe_fbc #(
       rasterop_q <= {gxe_pkg::SEL_ONES, gxe_pkg::SEL_ONES, gxe_pkg::SEL_ONES,
                      gxe_pkg::POLYG_OVERLAP, 24'h0};
       pixelmask_q <= '0;
-      alignx_q <= '0; aligny_q <= '0;
+      pattalign_q <= '0;
       pattern_q <= '0;
       tec_mv_q <= '0; tec_clip_q <= '0; tec_vdc_q <= '0;
       dirty_q <= 1'b1;

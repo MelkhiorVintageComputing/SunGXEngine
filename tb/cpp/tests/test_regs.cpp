@@ -182,6 +182,31 @@ TEST(reg_thc_vblank_irq) {
   CHECK_DRV(d.ok());
 }
 
+// FCOLOR, BCOLOR, PLANEMASK and PATTALIGN define fewer than 32 bits; the
+// rest is stored and read back as written (errata #11: SunView reads them
+// back).  Drawing uses the defined bits only.
+TEST(reg_attr_full_word) {
+  gx_setup(env, 40);
+  GxDriver& d = env.drv();
+  d.fbc_w(GX_FBC_FCOLOR, 0xa5a5a55au);
+  d.fbc_w(GX_FBC_BCOLOR, 0xffffff00u);
+  d.fbc_w(GX_FBC_PLANEMASK, 0x123456ffu);
+  d.fbc_w(GX_FBC_PATTALIGN, 0x00100010u);   // pixrect's "16": aligns as 0
+  CHECK_EQ(d.fbc_r(GX_FBC_FCOLOR), 0xa5a5a55au);
+  CHECK_EQ(d.fbc_r(GX_FBC_BCOLOR), 0xffffff00u);
+  CHECK_EQ(d.fbc_r(GX_FBC_PLANEMASK), 0x123456ffu);
+  CHECK_EQ(d.fbc_r(GX_FBC_PATTALIGN), 0x00100010u);
+  d.fbc_w(GX_FBC_RASTEROP, 0xEC80CCCCu);   // pattern MASK, plane MASK: source
+  for (uint32_t p = 0; p < 8; p++) d.fbc_w(GX_FBC_PATTERN0 + 4 * p, 0x8001c003u * (p + 1));
+  d.fbc_w(GX_FBC_IRECTABSY, 20);
+  d.fbc_w(GX_FBC_IRECTABSX, 30);
+  d.fbc_w(GX_FBC_IRECTABSY, 60);
+  d.fbc_w(GX_FBC_IRECTABSX, 90);
+  d.issue_draw();
+  CHECK_DRV(d.ok());
+  CHECK_EQ(gx_compare(env), std::string());
+}
+
 TEST(reg_prom_init) {
   if (!env.has_sys()) return;
   env.drv().prom_init();

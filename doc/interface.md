@@ -137,6 +137,8 @@ checked by `tb/cpp/ref_gx.cpp`, which is written from the spec.
    and the LINEAR raster (RASTEROP.RAST): DRAW_SOFTWARE and BLIT_SOFTWARE.
    FONT writes in those modes are dropped (X0/X1/Y0 still advance).
 7. **ACC_OVERFLOW** is never set by the engine; it is only stored.
+   FCOLOR, BCOLOR, PLANEMASK and PATTALIGN keep and read back all 32 bits
+   written; only their defined fields draw (errata #11).
 8. **Z ports** of the indexed vertex interface clear the CLIPCHECK Z bits of
    the vertices they load, and store nothing.
 9. **FONT read** outside COLOR8 returns 0 and does not auto-increment.

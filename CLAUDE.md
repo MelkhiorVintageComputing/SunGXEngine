@@ -46,6 +46,7 @@ make qemu                  # QEMU with the cg6 model, built under work/ (needs n
 make traces                # record PROM 3.0.1 traces into work/traces for the trace_ tests
 make litex-probe           # litex/gxe.py in a LiteX SoC: generate, lint, elaborate (LITEX_PYTHON)
 make cosim                 # QEMU with the RTL as its FBC vs QEMU's own (cosim/README.md)
+cosim/setup-sunos.sh; cosim/run-cosim.py sunos sunview   # SunOS 4.1.1 and SunView
 ```
 
 `trace_` tests replay QEMU's register traffic into the DUT and compare reads

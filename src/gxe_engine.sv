@@ -9,6 +9,9 @@
 //   2. if the raster op or the plane mask needs it: read the destination;
 //   3. compute the chunk into WBUF, one word a clock;
 //   4. write it as one run, with byte enables for the covered pixels.
+// DRAW of a rectangle gives its spans directly.  Any other quad (HAS_POLY)
+// is walked a row at a time by four edge walkers (gxe_edge): the row's span
+// is the union of what the active edges give, then clipped.
 // A command is finished before the next one starts, and a chunk before the
 // next one, so read-after-write between them is always in order.
 //
@@ -28,7 +31,7 @@ module gxe_engine #(
     parameter int VRAM_LOG2  = 20,     // 1, 2 or 4 MiB
     parameter int CHUNK      = 32,     // bus words per chunk
     parameter int LEN_W      = $clog2(CHUNK + 2),
-    parameter bit HAS_POLY   = 1'b0    // general quads (M6); rectangles otherwise
+    parameter bit HAS_POLY   = 1'b1    // general quads; else rectangles only
 ) (
     input  logic                       clk_i,
     input  logic                       rst_i,
@@ -77,7 +80,8 @@ module gxe_engine #(
     S_ROW, S_ROW2, S_CHUNK,
     S_SRC_ISS, S_SRC_WAIT, S_DST_ISS, S_DST_WAIT,
     S_COMP, S_WR_ISS, S_WR_WAIT, S_NEXT,
-    S_FR_ASM, S_FR_OUT
+    S_FR_ASM, S_FR_OUT,
+    S_PDIV, S_PSTEP, S_PWAIT, S_PWAIT2, S_PROW, S_PROW2
   } state_e;
 
   state_e st_q;
@@ -156,6 +160,38 @@ module gxe_engine #(
   wire noop = !a_q.bwrite0 || pixmask_q == '0 ||
               (a00_q == 8'h00 && a01_q == 8'hff && a10_q == 8'h00 && a11_q == 8'hff);
 
+  function automatic logic signed [15:0] smax(input logic signed [15:0] a, input logic signed [15:0] b);
+    smax = a > b ? a : b;
+  endfunction
+  function automatic logic signed [15:0] smin(input logic signed [15:0] a, input logic signed [15:0] b);
+    smin = a < b ? a : b;
+  endfunction
+
+  // ---- DRAW: rectangle, or a quad for the edge walkers ---------------------------
+  // A rectangle: edges alternately horizontal and vertical, or all four
+  // vertices on one horizontal or vertical line.  (Axis-aligned edges alone are
+  // not enough: a walk that doubles back is an L, not its bounding box.)
+  logic q_rect;
+  logic signed [15:0] q_ymin;
+  always_comb begin
+    logic [3:0] h, v;
+    for (int j = 0; j < 4; j++) begin
+      h[j] = vy_q[j] == vy_q[(j+1)%4];
+      v[j] = vx_q[j] == vx_q[(j+1)%4];
+    end
+    q_rect = (h[0] && v[1] && h[2] && v[3]) || (v[0] && h[1] && v[2] && h[3]) ||
+             (h[0] && h[1] && h[2]) || (v[0] && v[1] && v[2]);
+    q_ymin = smin(smin(vy_q[0], vy_q[1]), smin(vy_q[2], vy_q[3]));
+  end
+
+  logic        poly_q;
+  logic        e_start, e_step;
+  logic [3:0]  e_ready, e_act;
+  logic signed [15:0] e_lo [4];
+  logic signed [15:0] e_hi [4];
+  logic signed [15:0] pl_q, pr_q;     // the row's span, before clipping
+  logic        pany_q;
+
   // ---- spans -------------------------------------------------------------------
   logic signed [15:0] sxl_q, sxr_q;            // span, clipped
   logic signed [15:0] y_q, yend_q;             // current row, last row
@@ -169,12 +205,6 @@ module gxe_engine #(
   logic [15:0]   prow_q;                       // pattern row
   logic          dbuf_zero_q;                  // FONT read off screen: answer 0
 
-  function automatic logic signed [15:0] smax(input logic signed [15:0] a, input logic signed [15:0] b);
-    smax = a > b ? a : b;
-  endfunction
-  function automatic logic signed [15:0] smin(input logic signed [15:0] a, input logic signed [15:0] b);
-    smin = a < b ? a : b;
-  endfunction
 
   // y * pitch, for the four pitches (shift-add, VRAM-wrapped)
   function automatic logic [VA-1:0] times_pitch(input logic [VA-1:0] v, input logic [1:0] res);
@@ -290,6 +320,33 @@ module gxe_engine #(
     end
   end
 
+  // ---- the edge walkers ---------------------------------------------------------
+  if (HAS_POLY) begin : g_poly
+    for (genvar i = 0; i < 4; i++) begin : g_edge
+      gxe_edge u_edge (
+        .clk_i(clk_i), .rst_i(rst_i),
+        .start_i(e_start),
+        .xa_i(vx_q[i]), .ya_i(vy_q[i]), .xb_i(vx_q[(i+1)%4]), .yb_i(vy_q[(i+1)%4]),
+        .overlap_i(!nonoverlap_q), .y0_i(q_ymin), .step_i(e_step),
+        .ready_o(e_ready[i]), .act_o(e_act[i]), .lo_o(e_lo[i]), .hi_o(e_hi[i])
+      );
+    end
+  end else begin : g_nopoly
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire unused = e_start ^ e_step ^ (^q_ymin);
+    /* verilator lint_on UNUSEDSIGNAL */
+    assign e_ready = '1;
+    assign e_act   = '0;
+    for (genvar i = 0; i < 4; i++) begin : g_tie
+      assign e_lo[i] = '0;
+      assign e_hi[i] = '0;
+    end
+  end
+
+  assign e_start = HAS_POLY && st_q == S_SET1 && kind_q == gxe_pkg::CMD_DRAW && !q_rect;
+  // Rows above the clip window are stepped through a clock each.
+  assign e_step  = st_q == S_PSTEP && y_q != yend_q;
+
   // ---- control ----------------------------------------------------------------
   always_ff @(posedge clk_i) begin
     logic signed [15:0] xmin, xmax, ymin, ymax, ddx, ddy, t0, t1, t2, t3;
@@ -324,6 +381,7 @@ module gxe_engine #(
       S_SET1: begin
         back_q  <= 1'b0;
         delta_q <= '0;
+        poly_q  <= 1'b0;
         case (kind_q)
           gxe_pkg::CMD_DRAW: begin
             // An axis-aligned rectangle (or line, or point): OVERLAP covers it
@@ -337,11 +395,19 @@ module gxe_engine #(
               xmax = xmax - 16'sd1;
               ymax = ymax - 16'sd1;
             end
-            sxl_q  <= smax(xmin, cx0_q);
-            sxr_q  <= smin(xmax, cx1_q);
-            y_q    <= smax(ymin, cy0_q);
-            yend_q <= smin(ymax, cy1_q);
-            st_q   <= S_SET3;
+            if (HAS_POLY && !q_rect) begin
+              // the walk starts at the top vertex, whatever the clip says
+              poly_q <= 1'b1;
+              y_q    <= ymin;
+              yend_q <= smin(ymax, cy1_q);
+              st_q   <= S_PDIV;
+            end else begin
+              sxl_q  <= smax(xmin, cx0_q);
+              sxr_q  <= smin(xmax, cx1_q);
+              y_q    <= smax(ymin, cy0_q);
+              yend_q <= smin(ymax, cy1_q);
+              st_q   <= S_SET3;
+            end
           end
           gxe_pkg::CMD_BLIT: begin
             // Destination clipped to the clip window and to where the source is
@@ -471,6 +537,8 @@ module gxe_engine #(
         if (back_q ? cs_q != wf_q : cs_q + WW'(nc_q) - WW'(1) != wl_q) begin
           cur_q <= back_q ? cs_q - WW'(1) : cs_q + WW'(nc_q);
           st_q  <= S_CHUNK;
+        end else if (poly_q) begin
+          st_q <= S_PSTEP;
         end else if (y_q != yend_q) begin
           y_q  <= back_q ? y_q - 16'sd1 : y_q + 16'sd1;
           st_q <= S_ROW;
@@ -478,6 +546,49 @@ module gxe_engine #(
           st_q <= S_IDLE;
         end
       end
+
+      // ---- quads: a row at a time --------------------------------------------
+      S_PDIV: begin
+        if (noop || y_q > yend_q) st_q <= S_IDLE;
+        else if (&e_ready)        st_q <= S_PROW;
+      end
+
+      S_PROW: begin
+        // union of the active edges' extents, as a tree
+        logic signed [15:0] l [4];
+        logic signed [15:0] r [4];
+        for (int i = 0; i < 4; i++) begin
+          l[i] = e_act[i] ? e_lo[i] : 16'sh7fff;
+          r[i] = e_act[i] ? e_hi[i] : -16'sh8000;
+        end
+        pl_q   <= smin(smin(l[0], l[1]), smin(l[2], l[3]));
+        pr_q   <= smax(smax(r[0], r[1]), smax(r[2], r[3]));
+        pany_q <= |e_act;
+        st_q   <= S_PROW2;
+      end
+
+      S_PROW2: begin
+        if (pany_q && y_q >= cy0_q && smax(pl_q, cx0_q) <= smin(pr_q, cx1_q)) begin
+          sxl_q <= smax(pl_q, cx0_q);
+          sxr_q <= smin(pr_q, cx1_q);
+          st_q  <= S_ROW;
+        end else begin
+          st_q  <= S_PSTEP;
+        end
+      end
+
+      S_PSTEP: begin
+        if (y_q == yend_q) begin
+          st_q <= S_IDLE;
+        end else begin
+          y_q <= y_q + 16'sd1;
+          // above the clip window: keep stepping
+          if (y_q + 16'sd1 >= cy0_q) st_q <= S_PWAIT;
+        end
+      end
+
+      S_PWAIT:  st_q <= S_PWAIT2;   // the edges' outputs follow the step
+      S_PWAIT2: st_q <= S_PROW;
 
       S_FR_ASM: st_q <= S_FR_OUT;
 
@@ -500,6 +611,7 @@ module gxe_engine #(
       rd_to_s_q <= 1'b0;
       a_q <= '0;
       dbuf_zero_q <= 1'b0;
+      poly_q <= 1'b0;
     end
   end
 
@@ -527,8 +639,5 @@ module gxe_engine #(
   assign busy_o = st_q != S_IDLE || cmd_pop_o;
 
   // ---- unused ------------------------------------------------------------------------
-  /* verilator lint_off UNUSEDSIGNAL */
-  wire unused = HAS_POLY;
-  /* verilator lint_on UNUSEDSIGNAL */
 
 endmodule

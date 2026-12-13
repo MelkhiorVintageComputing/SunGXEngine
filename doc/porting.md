@@ -16,7 +16,10 @@ provides `GXEAccel`, with `CG6Accel`'s constructor and its `bus`:
   address of VRAM as before;
 - FHC.CONFIG: derived from `hres` (RES) with FBID `0x60`, REV 1. The GX
   draws at 1024, 1152, 1280 or 1600 pixels wide only;
-- no microcode ROM/RAM, no R5 masters.
+- no microcode ROM/RAM, no R5 masters;
+- `has_poly=False` leaves out the rasteriser if the A35T is short of room:
+  quads that are not rectangles then report DRAW_SOFTWARE, and NetBSD and
+  X draw them in software, as they do for any DRAW_SOFTWARE.
 
 In `sbus_to_fpga_soc.py`, the `if (cg6):` block that builds the accelerator
 becomes:

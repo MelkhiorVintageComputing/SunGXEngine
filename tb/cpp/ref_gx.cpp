@@ -81,10 +81,16 @@ bool RefGx::two_edges() const {
   return true;
 }
 
+// A rectangle: what HAS_POLY = 0 draws.  The edges alternate horizontal and
+// vertical, or all four vertices are on one horizontal or vertical line.
+// (Axis-aligned edges alone are not enough: a walk that doubles back is an
+// L, not its bounding box.)
 bool RefGx::aligned() const {
-  for (int j = 0; j < 4; j++)
-    if (x_[j] != x_[(j + 1) & 3] && y_[j] != y_[(j + 1) & 3]) return false;
-  return true;
+  auto h = [this](int j) { return y_[j] == y_[(j + 1) & 3]; };
+  auto v = [this](int j) { return x_[j] == x_[(j + 1) & 3]; };
+  if ((h(0) && v(1) && h(2) && v(3)) || (v(0) && h(1) && v(2) && h(3))) return true;
+  return (x_[0] == x_[1] && x_[1] == x_[2] && x_[2] == x_[3]) ||
+         (y_[0] == y_[1] && y_[1] == y_[2] && y_[2] == y_[3]);
 }
 
 bool RefGx::unimpl() const {

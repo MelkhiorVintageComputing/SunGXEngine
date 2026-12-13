@@ -16,7 +16,7 @@ module tb_top #(
     parameter int VRAM_LOG2    = 20,
     parameter int CHUNK        = 32,
     parameter bit HAS_SYS_REGS = 1'b1,
-    parameter bit HAS_POLY     = 1'b0,
+    parameter bit HAS_POLY     = 1'b1,
     parameter int RTY_CLKS     = 0,
     parameter int UNIT_CLKS    = 1
 ) (

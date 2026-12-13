@@ -20,7 +20,7 @@ module gxe_top #(
     parameter int         AQ_DEPTH     = 16,
     parameter bit         HAS_SYS_REGS = 1'b1,
     parameter bit         HAS_TEC      = 1'b1,
-    parameter bit         HAS_POLY     = 1'b0,
+    parameter bit         HAS_POLY     = 1'b1,
     parameter int         RTY_CLKS     = 0,        // 0: wait; else RTY after that many clocks
     parameter logic [7:0] FBID         = 8'h60,
     parameter logic [3:0] FBC_REV      = 4'd1,

@@ -34,7 +34,7 @@ contract. `doc/errata.md` lists the disagreements.
 Source `scripts/env.sh` first: the host is shared (4 cores / 16 GiB).
 
 ```sh
-make test                  # MEM_DW=64 VRAM_LOG2=20 CHUNK=32 HAS_SYS_REGS=1
+make test                  # MEM_DW=64 VRAM_LOG2=20 CHUNK=32 HAS_SYS_REGS=1 HAS_POLY=1
 make test T=blit FLAGS=-v  # a subset, with notes
 make test MEM_DW=128 VRAM_LOG2=22 HAS_SYS_REGS=0
 make test-all              # every configuration in TEST_ALL; build/test-*.log
@@ -45,7 +45,7 @@ make synth                 # Yosys elaboration of every module
 make qemu                  # QEMU with the cg6 model, built under work/ (needs network once)
 make traces                # record PROM 3.0.1 traces into work/traces for the trace_ tests
 make litex-probe           # litex/gxe.py in a LiteX SoC: generate, lint, elaborate (LITEX_PYTHON)
-make cosim                 # M5: QEMU with the RTL as its FBC vs QEMU's own (cosim/README.md)
+make cosim                 # QEMU with the RTL as its FBC vs QEMU's own (cosim/README.md)
 ```
 
 `trace_` tests replay QEMU's register traffic into the DUT and compare reads
@@ -58,7 +58,8 @@ The traces carry Sun's PROM font and stay in `work/`, uncommitted.
 - `src/gxe_pkg.sv`: offsets, fields, `cmd_t`/`attr_t`.
 - `src/gxe_fbc.sv`: FBC/TEC slave, classifier, command and attribute queues.
 - `src/gxe_sys.sv`: DAC, FHC, THC, timing.
-- `src/gxe_engine.sv`: DRAW (rectangles), BLIT and FONT, per bus word.
+- `src/gxe_engine.sv`: DRAW, BLIT and FONT, per bus word.
+- `src/gxe_edge.sv`: one quad edge walked a scan line at a time (`HAS_POLY`).
 - `src/gxe_wbm.sv`: Wishbone master (from RD5480).
 - `src/gxe_top.sv`.
 - `litex/gxe.py`: LiteX wrappers; `litex/probe.py`: the M1b probe SoC.

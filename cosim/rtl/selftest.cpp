@@ -228,6 +228,7 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> vram(kVram);
   Pair p{L, L.make(vram.data(), kVram, kConfig)};
   p.ref.config = kConfig;
+  p.ref.has_poly = HAS_POLY != 0;
   random_traffic(p, vram.data());
   dirty_and_swap(p, vram.data());
   printf("%llu clocks simulated\n", (unsigned long long)L.cycles(p.r));

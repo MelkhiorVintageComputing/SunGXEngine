@@ -346,6 +346,17 @@ identical to QEMU's own FBC: 43,023 and 340,866 accesses. The only register
 reads that differ are errata #7's. A broken engine (FCOLOR bit 0 inverted)
 fails at once. The scroll takes 2 minutes with both runs. D2 decided (a).
 
+M6: `src/gxe_edge.sv` walks each quad edge a scan line at a time: one
+division at the start, then an add and a select per row. True rectangles
+keep the direct path. Points, lines, triangles and quads in both POLYG
+modes match the reference model in every `test-all` configuration (six
+`draw_poly_` tests, including coordinates at the ±2^14 limit and 400 random
+objects through every indexed port). With `HAS_POLY = 1`, now the default, the
+co-simulation reads match QEMU's FBC everywhere (errata #7 needs
+`HAS_POLY = 0`). The classifier's rectangle rule was tightened (errata #7).
+There is no test window (errata #9). Still open for M6's exit: pixrect's
+scan-line fill is not available to compare against (errata #10).
+
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.
 

@@ -37,7 +37,7 @@ namespace rtb {
 #define HAS_SYS_REGS 1
 #endif
 #ifndef HAS_POLY
-#define HAS_POLY 0
+#define HAS_POLY 1
 #endif
 #ifndef RTY_CLKS
 #define RTY_CLKS 0

@@ -17,7 +17,7 @@ in §5, where the spec leaves room or the engine differs on purpose.
 | `CQ_DEPTH`, `AQ_DEPTH` | 16, 16 | powers of two | command queue, attribute-set queue |
 | `HAS_SYS_REGS` | 1 | 0, 1 | include DAC, FHC and THC behind `wbs_sys` |
 | `HAS_TEC` | 1 | 0, 1 | store the TEC registers (context switches read them back) |
-| `HAS_POLY` | 0 | 0 | must stay 0 until M6 adds the rasteriser: with 0, quads that are not axis-aligned report DRAW_SOFTWARE |
+| `HAS_POLY` | 1 | 0 | 1: the rasteriser draws any quad (points, lines, triangles, quads, OVERLAP and NONOVERLAP). 0: only rectangles; other quads report DRAW_SOFTWARE (errata #7), which saves the four edge walkers |
 | `RTY_CLKS` | 0 | 0, or ≥ 2 | FBC slave: 0 waits as long as needed; otherwise an access that has waited this many clocks ends with RTY, without effect (§3) |
 | `FBID`, `FBC_REV`, `THC_REV` | `0x60`, 1, 1 | | identity seen by software (FHC.CONFIG, HCMISC.REV). 1/1 matches QEMU's cg6 |
 | `BT467` | 0 | 0, 1 | DAC answers Bt467 ID reads |
@@ -130,7 +130,9 @@ checked by `tb/cpp/ref_gx.cpp`, which is written from the spec.
    destination are the same size. Any overlap direction is correct.
 5. **DRAW** is hardware when the quad is hidden, or when its coordinates are
    in range, no scan line crosses more than two edges, and no unimplemented
-   mode is set. With `HAS_POLY = 0`, the quad must also be axis-aligned.
+   mode is set. There is no test window (errata #9). With `HAS_POLY = 0`,
+   the quad must also be a rectangle: edges alternately horizontal and
+   vertical, or all four vertices on one horizontal or vertical line.
 6. **Not implemented, reported as exceptions:** HRMONO data (STATUS.HRMONO)
    and the LINEAR raster (RASTEROP.RAST): DRAW_SOFTWARE and BLIT_SOFTWARE.
    FONT writes in those modes are dropped (X0/X1/Y0 still advance).

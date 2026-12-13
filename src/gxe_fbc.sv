@@ -38,7 +38,7 @@ module gxe_fbc #(
     parameter int CQ_DEPTH = 16,     // command queue
     parameter int AQ_DEPTH = 16,     // attribute-set queue
     parameter bit HAS_TEC  = 1'b1,   // TEC registers stored (context switches)
-    parameter bit HAS_POLY = 1'b0,   // the engine draws any quad; else only
+    parameter bit HAS_POLY = 1'b1,   // the engine draws any quad; else only
                                      // axis-aligned ones, the rest DRAW_SOFTWARE
     parameter int RTY_CLKS = 0       // answer RTY after this many clocks of
                                      // waiting; 0: wait as long as it takes
@@ -195,7 +195,7 @@ module gxe_fbc #(
 
   always_ff @(posedge clk_i) begin
     logic signed [31:0] a, b, c, d;
-    logic [3:0] up, dn;
+    logic [3:0] up, dn, eh, ev;
     a = ($signed(x_q[0]) < $signed(x_q[1])) ? $signed(x_q[0]) : $signed(x_q[1]);
     b = ($signed(x_q[2]) < $signed(x_q[3])) ? $signed(x_q[2]) : $signed(x_q[3]);
     c1_xmin <= (a < b) ? a : b;
@@ -216,9 +216,14 @@ module gxe_fbc #(
       dn[j] = $signed(y_q[(j+1)%4]) < $signed(y_q[j]);
     end
     c1_simple  <= two_edges(up, dn);
-    c1_aligned <= 1'b1;
-    for (int j = 0; j < 4; j++)
-      if (x_q[j] != x_q[(j+1)%4] && y_q[j] != y_q[(j+1)%4]) c1_aligned <= 1'b0;
+    // a rectangle (as gxe_engine): edges alternately horizontal and vertical,
+    // or all four vertices on one horizontal or vertical line
+    for (int j = 0; j < 4; j++) begin
+      eh[j] = y_q[j] == y_q[(j+1)%4];
+      ev[j] = x_q[j] == x_q[(j+1)%4];
+    end
+    c1_aligned <= (eh[0] && ev[1] && eh[2] && ev[3]) || (ev[0] && eh[1] && ev[2] && eh[3]) ||
+                  (eh[0] && eh[1] && eh[2]) || (ev[0] && ev[1] && ev[2]);
     c1_size_eq <= (x_q[1] - x_q[0] == x_q[3] - x_q[2]) && (y_q[1] - y_q[0] == y_q[3] - y_q[2]);
     c1_src_cmp <= rect_cmp($signed(x_q[0]), $signed(y_q[0]), $signed(x_q[1]), $signed(y_q[1]),
                            $signed(clipminx_q), $signed(clipminy_q), $signed(clipmaxx_q), $signed(clipmaxy_q));

@@ -31,7 +31,7 @@ MEM_DW       ?= 64
 VRAM_LOG2    ?= 20
 CHUNK        ?= 32
 HAS_SYS_REGS ?= 1
-HAS_POLY     ?= 0
+HAS_POLY     ?= 1
 RTY_CLKS     ?= 0
 ifeq ($(filter $(MEM_DW),64 128),)
 $(error MEM_DW must be 64 or 128)
@@ -44,7 +44,7 @@ GX_DOC := Inputs/doc/SunGX_Analysis/generated
 
 TOP    := tb_top
 BUILD  := build
-CFG    := dw$(MEM_DW)_v$(VRAM_LOG2)$(if $(filter-out 32,$(CHUNK)),_c$(CHUNK))$(if $(filter 0,$(HAS_SYS_REGS)),_nosys)$(if $(filter 1,$(HAS_POLY)),_poly)$(if $(filter-out 0,$(RTY_CLKS)),_rty$(RTY_CLKS))
+CFG    := dw$(MEM_DW)_v$(VRAM_LOG2)$(if $(filter-out 32,$(CHUNK)),_c$(CHUNK))$(if $(filter 0,$(HAS_SYS_REGS)),_nosys)$(if $(filter 0,$(HAS_POLY)),_nopoly)$(if $(filter-out 0,$(RTY_CLKS)),_rty$(RTY_CLKS))
 OBJDIR := $(BUILD)/obj_dir_$(CFG)
 BIN    := $(OBJDIR)/gxe_tb
 LAYOUT := $(BUILD)/gx_layout.csv
@@ -56,6 +56,7 @@ RTL    := $(RTL_DIR)/gxe_pkg.sv \
           $(RTL_DIR)/gxe_fifo.sv \
           $(RTL_DIR)/gxe_fbc.sv \
           $(RTL_DIR)/gxe_sys.sv \
+          $(RTL_DIR)/gxe_edge.sv \
           $(RTL_DIR)/gxe_engine.sv \
           $(RTL_DIR)/gxe_wbm.sv \
           $(RTL_DIR)/gxe_top.sv
@@ -63,7 +64,7 @@ TB_SV  := tb/sv/tb_top.sv
 CPP_SRCS := $(wildcard $(TB_CPP)/*.cpp) $(wildcard $(TB_CPP)/tests/*.cpp)
 CPP_HDRS := $(wildcard $(TB_CPP)/*.h)
 
-SYNTH_TOPS    := gxe_fifo gxe_fbc gxe_sys
+SYNTH_TOPS    := gxe_fifo gxe_fbc gxe_sys gxe_edge
 SYNTH_TOPS_DW := gxe_engine gxe_wbm gxe_top
 
 T     ?=
@@ -91,8 +92,8 @@ test: $(BIN) $(LAYOUT)
 	$(BIN) $(FLAGS) $(T)
 
 # MEM_DW:VRAM_LOG2:CHUNK:HAS_SYS_REGS:HAS_POLY:RTY_CLKS
-TEST_ALL := 64:20:32:1:0:0 128:20:32:1:0:0 64:22:32:1:0:0 128:21:16:1:0:0 128:20:32:0:0:0 \
-            64:20:8:1:0:0 64:20:32:1:0:40
+TEST_ALL := 64:20:32:1:1:0 128:20:32:1:1:0 64:22:32:1:1:0 128:21:16:1:1:0 128:20:32:0:1:0 \
+            64:20:8:1:1:0 64:20:32:1:1:40 64:20:32:1:0:0 128:20:32:0:0:40
 
 test-all:
 	@mkdir -p $(BUILD); for c in $(TEST_ALL); do \
@@ -116,7 +117,7 @@ list: $(BIN)
 
 lint:
 	@for dw in 64 128; do for v in 20 22; do for ch in 8 32; do for sys in 0 1; do \
-	  g="-GMEM_DW=$$dw -GVRAM_LOG2=$$v -GCHUNK=$$ch -GHAS_SYS_REGS=1'b$$sys -GRTY_CLKS=$$((sys * 40))"; \
+	  g="-GMEM_DW=$$dw -GVRAM_LOG2=$$v -GCHUNK=$$ch -GHAS_SYS_REGS=1'b$$sys -GRTY_CLKS=$$((sys * 40)) -GHAS_POLY=1'b$$((ch / 32))"; \
 	  $(VERILATOR) --lint-only -Wall $$g --top-module gxe_top $(RTL) || exit 1; \
 	  $(VERILATOR) --lint-only -Wall $$g --top-module $(TOP) $(RTL) $(TB_SV) || exit 1; \
 	done; done; done; done

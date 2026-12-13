@@ -54,16 +54,20 @@ Environment, for QEMU:
 | `GXE_RTL_CHECK=1` | QEMU's FBC also runs, on a scratch VRAM; register reads that differ are listed once per register and bit pattern, with counts at exit |
 | `GXE_RTL_TRACE=1` | the library logs every access and how many clocks it took |
 
-`make -C cosim/rtl MEM_DW=128` builds the 128-bit engine instead.
+`make -C cosim/rtl MEM_DW=128` builds the 128-bit engine instead, and
+`HAS_POLY=0` the engine without the rasteriser.
 
 ## Results (2026-12-13)
 
-MEM_DW = 64, HAS_POLY = 0:
+MEM_DW = 64, HAS_POLY = 1 (`make -C cosim/rtl HAS_POLY=0` for the other):
 
 | Workload | Screen and VRAM vs QEMU | Clocks | Longest access | Reads that differ |
 |---|---|--:|--:|---|
-| boot | identical | 921,270 | 274,507 | 1,226, all errata #7 |
-| scroll | identical | 22,722,816 | 333,701 | 9,742, all errata #7 |
+| boot | identical | 921,278 | 274,507 | none |
+| scroll | identical | 22,722,853 | 333,701 | none |
+
+With HAS_POLY = 0, STATUS differs 1,226 and 9,742 times in its DRAW_HW/SW
+bits (errata #7); screens and VRAM are identical either way.
 
 Clock counts move by a few clocks between runs: the vertical blanks fall
 at different points of QEMU's real-time clock.

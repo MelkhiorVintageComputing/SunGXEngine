@@ -19,7 +19,7 @@ from migen import *
 from litex.soc.interconnect import wishbone
 
 GXE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-GXE_SOURCES = ["gxe_pkg.sv", "gxe_fifo.sv", "gxe_fbc.sv", "gxe_sys.sv", "gxe_engine.sv",
+GXE_SOURCES = ["gxe_pkg.sv", "gxe_fifo.sv", "gxe_fbc.sv", "gxe_sys.sv", "gxe_edge.sv", "gxe_engine.sv",
                "gxe_wbm.sv", "gxe_top.sv"]
 
 # FHC.CONFIG.RES: the pitch.  The engine draws at these widths only.
@@ -44,7 +44,7 @@ def vram_log2_for(hres, vres):
 class GXEngine(Module):
     def __init__(self, platform, mem_dw=128, vram_log2=20, fb_base=0, config=None,
                  hres=1152, chunk=32, cq_depth=16, aq_depth=16, rty_clks=0,
-                 fbid=0x60, fbc_rev=1):
+                 fbid=0x60, fbc_rev=1, has_poly=True):
         assert mem_dw in (64, 128)
         assert rty_clks == 0, "LiteX buses carry no RTY"
         lg = log2_int(mem_dw // 8)
@@ -65,7 +65,7 @@ class GXEngine(Module):
         self.specials += Instance("gxe_top",
             p_MEM_DW=mem_dw, p_VRAM_LOG2=vram_log2, p_CHUNK=chunk,
             p_CQ_DEPTH=cq_depth, p_AQ_DEPTH=aq_depth,
-            p_HAS_SYS_REGS=0, p_RTY_CLKS=0, p_FBID=fbid, p_FBC_REV=fbc_rev,
+            p_HAS_SYS_REGS=0, p_HAS_POLY=int(has_poly), p_RTY_CLKS=0, p_FBID=fbid, p_FBC_REV=fbc_rev,
             i_clk_i=ClockSignal("sys"), i_rst_i=ResetSignal("sys"),
 
             i_wbs_fbc_cyc_i=bus.cyc, i_wbs_fbc_stb_i=bus.stb, i_wbs_fbc_we_i=bus.we,
@@ -100,11 +100,12 @@ class GXEAccel(Module):
     "cg6_fbc" region (0x700000, 0x2000).  base_fb is the system address of
     VRAM, as for CG6Accel.
     """
-    def __init__(self, soc, base_fb, hres, vres):
+    def __init__(self, soc, base_fb, hres, vres, has_poly=True):
         from litedram.frontend.wishbone import LiteDRAMWishbone2Native
 
         self.submodules.gxe = gxe = GXEngine(soc.platform, mem_dw=128,
-            vram_log2=vram_log2_for(hres, vres), fb_base=base_fb, hres=hres)
+            vram_log2=vram_log2_for(hres, vres), fb_base=base_fb, hres=hres,
+            has_poly=has_poly)
         self.bus = gxe.bus
         self.busy = gxe.busy
         self.vblank = gxe.vblank

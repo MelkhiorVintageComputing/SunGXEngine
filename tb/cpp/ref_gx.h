@@ -6,7 +6,7 @@
 // The choices the spec leaves open are the same as doc/interface.md states:
 // classification as in QEMU's cg6 (TEC summary from CLIPCHECK, BLIT size
 // check), drawing clipped to the screen, and with has_poly = false, only
-// axis-aligned quads drawn by "hardware".
+// rectangles drawn by "hardware" (aligned()).
 
 #pragma once
 

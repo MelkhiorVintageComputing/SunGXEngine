@@ -71,6 +71,12 @@ class FbMem {
   Bytes& image() { return own_; }
   const Bytes& image() const { return own_; }
 
+  // Point the model at other storage of the same size (the co-simulation's
+  // check mode draws into a shadow of QEMU's VRAM).  External storage only.
+  void set_storage(uint8_t* storage) {
+    if (own_.empty()) mem_ = storage;
+  }
+
   uint32_t base() const { return base_; }
   size_t size() const { return size_; }
   int dw_bytes() const { return dw_; }

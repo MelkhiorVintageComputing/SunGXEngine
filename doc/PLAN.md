@@ -244,24 +244,29 @@ pending tests are the to-do list):
 The system-level check, run separately from `make test`, follows RD5480's
 `cosim/` pattern:
 
-- `cosim/rtl/`: the Verilated engine as a shared library with a small,
-  versioned C ABI (register read/write with stall, VRAM pointer, dirty
-  rectangles). The framebuffer model is QEMU's VRAM.
-- `cosim/patches/`: a QEMU patch on top of `qemu-sun3`'s patch stack. With
-  `GXE_RTL=<lib>` set, `cg6.c` forwards FHC/THC/DAC/FBC/TEC accesses to the
-  RTL, which draws into the cg6 VRAM. Unset, QEMU's own model runs, and the
-  two screens are compared.
-- `GXE_RTL_CHECK=1`: at each issued command, snapshot VRAM, run the command
-  on the reference model as well, and report the first command that differs.
+- `cosim/rtl/`: the Verilated engine (`HAS_SYS_REGS = 0`) as a shared
+  library with a small, versioned C ABI (`gxe_rtl.h`: register read/write,
+  FHC.CONFIG, vblank, VRAM pointer, dirty range). Its VRAM is QEMU's. Each
+  access runs until the engine is idle again. A self test drives it through
+  `dlopen` against the reference model and the PROM trace.
+- `cosim/qemu-patches/`: a QEMU patch on top of `qemu-sun3`'s stack, applied
+  by `make qemu`. With `GXE_RTL=<lib>` set, `cg6.c` sends FBC/TEC accesses to
+  the RTL, which draws into the cg6 VRAM; DAC, FHC and THC stay QEMU's, as on
+  SBusFPGA. Unset, QEMU's own model runs, and `cosim/run-cosim.py` compares
+  the two screens and VRAMs.
+- `GXE_RTL_CHECK=1`: QEMU's FBC runs alongside on a scratch VRAM, and
+  register reads that differ are reported. Commands against the reference
+  model are covered by the trace replay (`trace_` tests, the self test).
 - Workloads, in increasing cost:
   1. PROM 3.0.1 to the banner and `>` prompt (FONT text, fills, scrolling
      BLITs), plus a scripted `prom-expect.py` session that scrolls;
-  2. SunOS 4.1.1 console, then SunView (shelltool, clock, textedit);
+  2. SunOS 4.1.1 console, then SunView (shelltool, clock, textedit). Its
+     direct VRAM writes (D2) are covered by the live run, not by traces;
   3. OpenWindows 2.0 (xnews, olwm, cmdtool, File Manager): lines, polygons,
      patterns, cursor.
-- `cosim/scripts/`: build `qemu-sun3` (its own `setup-qemu.sh`) into `work/`,
-  apply the cosim patch, run each workload headless and save `screen.ppm`
-  and the logs in `work/runs/`.
+- `scripts/setup-qemu.sh` builds QEMU into `work/`; `cosim/run-cosim.py`
+  runs each workload headless both ways and leaves the screens, VRAMs and
+  traces in `work/runs/`.
 
 ## 7. Decisions needed (default in bold, used until decided otherwise)
 
@@ -271,12 +276,13 @@ The system-level check, run separately from `make test`, follows RD5480's
   (second read master, palette lookup, 32×32 cursor overlay, RGB + sync
   out) in a late milestone. Both downstream projects already have scan-out
   (SBusFPGA's `cg6_fb`, Sun-3_FPGA's bw2 path), so (a) first.
-- **D2. Direct VRAM access (DFB).** (a) **The integrator maps VRAM straight
-  onto its memory, and the engine exports `busy_o`** (software already waits
-  for idle before touching VRAM, §3.3); (b) optionally a 32-bit DFB slave
-  that goes through the engine's own memory port, which serialises with
-  drawing and fixes the byte order once. To be revisited at M5 with the
-  co-simulation, and with `SBusFPGA`'s memory layout.
+- **D2. Direct VRAM access (DFB) (decided at M5: a).** (a) **The integrator
+  maps VRAM straight onto its memory, and the engine exports `busy_o`**
+  (software already waits for idle before touching VRAM, §3.3); (b)
+  optionally a 32-bit DFB slave that goes through the engine's own memory
+  port. The co-simulation runs that way: the CPU and the engine share QEMU's
+  VRAM, pixel (x, y) at byte `y·pitch + x`, the layout `SBusFPGA`'s `cg6_fb`
+  scans out. No byte order needs fixing, so (b) is not needed.
 - **D3. Target FPGA and clock (decided).** 100 MHz in both systems. The gate
   is ≥ 110 MHz out of context on XC7A35T-1 and XC7A100T-1 at every
   `MEM_DW`. Area matters most on the A35T (20.8k LUTs, 50 BRAM36, shared with
@@ -333,6 +339,12 @@ litex-probe`). Elaborating inside SBusFPGA's own SoC needs the LiteX fork it
 builds with, so that step is left to the SBusFPGA side (doc/porting.md). The
 FONT abort race found there is fixed (FONT accesses take effect in their ACK
 cycle).
+
+M5 workload 1: `cosim/run-cosim.py` boots PROM 3.0.1 in QEMU with the RTL
+as the FBC/TEC, then scrolls the console. Both runs end with screen and VRAM
+identical to QEMU's own FBC: 43,023 and 340,866 accesses. The only register
+reads that differ are errata #7's. A broken engine (FCOLOR bit 0 inverted)
+fails at once. The scroll takes 2 minutes with both runs. D2 decided (a).
 
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.

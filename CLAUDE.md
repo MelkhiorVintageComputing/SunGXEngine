@@ -45,6 +45,7 @@ make synth                 # Yosys elaboration of every module
 make qemu                  # QEMU with the cg6 model, built under work/ (needs network once)
 make traces                # record PROM 3.0.1 traces into work/traces for the trace_ tests
 make litex-probe           # litex/gxe.py in a LiteX SoC: generate, lint, elaborate (LITEX_PYTHON)
+make cosim                 # M5: QEMU with the RTL as its FBC vs QEMU's own (cosim/README.md)
 ```
 
 `trace_` tests replay QEMU's register traffic into the DUT and compare reads

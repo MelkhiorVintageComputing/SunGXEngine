@@ -1,0 +1,72 @@
+# Co-simulation
+
+The regression in `tb/` checks the engine against a model written from the
+spec. This checks it inside the machine: QEMU's Sun-3/60 with a GX, running
+Sun's PROM 3.0.1, with the Verilated SunGXEngine as the card's FBC and TEC
+(after RD5480's `cosim/`). The screen must end up identical to the one
+QEMU's own FBC draws.
+
+This loop is separate and slower, and not part of `make test`. Nothing in
+`src/` or `tb/` depends on it.
+
+## Running it
+
+```sh
+make qemu                       # QEMU under work/, with cosim/qemu-patches applied
+make cosim                      # the library, its self test, then both workloads
+cosim/run-cosim.py scroll       # one workload
+```
+
+| Workload | What | Accesses |
+|---|---|--:|
+| `boot` | PROM 3.0.1 to the banner and the `>` prompt | 43,023 |
+| `scroll` | then `kb` typed 12 times: the console scrolls | 340,866 |
+
+Each workload runs twice: with QEMU's FBC (`work/runs/<w>-ref.*`) and with the
+RTL (`<w>-rtl.*`). Each run leaves `.ppm` (the screen), `.vram` and `.trace`.
+The runner fails if the screens or VRAMs differ, or if register reads differ
+in a way `doc/errata.md` does not explain (`KNOWN` in `run-cosim.py`).
+
+## How it fits together
+
+- `qemu-patches/0001-*.patch` (GPL-2.0-or-later, like the file it changes):
+  with `GXE_RTL` naming the library, `hw/display/cg6.c` sends every FBC/TEC
+  access to the RTL. It also passes on FHC.CONFIG and one vertical blank per
+  frame, and marks what the RTL drew for the display. DAC, FHC and THC stay
+  QEMU's, as they do on SBusFPGA. The patch carries a copy of `gxe_rtl.h`.
+- `rtl/gxe_rtl.h` (MIT) is the C ABI, version-checked at load.
+  `rtl/gxe_rtl.cpp` is `tb/sv/tb_top.sv` with the testbench's kernel and
+  Wishbone models, over QEMU's VRAM. An access runs until it completes and
+  the engine is idle again. The CPU and the engine share the VRAM, as D2 (a)
+  has it.
+- `rtl/selftest.cpp` drives the library through `dlopen`, with no QEMU:
+  - random fills, copies and FONT traffic against the reference model;
+  - the dirty range and moving VRAM (`gxe_rtl_set_vram`);
+  - the recorded PROM trace, if `work/traces` has it, against QEMU's VRAM.
+
+  Run it first when the guest misbehaves: it has one unknown instead of three.
+
+Environment, for QEMU:
+
+| Variable | Effect |
+|---|---|
+| `GXE_RTL` | path of `libgxertl.so`; unset: QEMU's own FBC |
+| `GXE_RTL_CHECK=1` | QEMU's FBC also runs, on a scratch VRAM; register reads that differ are listed once per register and bit pattern, with counts at exit |
+| `GXE_RTL_TRACE=1` | the library logs every access and how many clocks it took |
+
+`make -C cosim/rtl MEM_DW=128` builds the 128-bit engine instead.
+
+## Results (2026-12-13)
+
+MEM_DW = 64, HAS_POLY = 0:
+
+| Workload | Screen and VRAM vs QEMU | Clocks | Longest access | Reads that differ |
+|---|---|--:|--:|---|
+| boot | identical | 921,270 | 274,507 | 1,226, all errata #7 |
+| scroll | identical | 22,722,816 | 333,701 | 9,742, all errata #7 |
+
+Clock counts move by a few clocks between runs: the vertical blanks fall
+at different points of QEMU's real-time clock.
+
+The longest access (3.3 ms at 100 MHz) is a FONT write behind a full-screen
+clear or scroll; see `doc/interface.md` on waits.

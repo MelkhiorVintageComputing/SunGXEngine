@@ -1,0 +1,406 @@
+From fb4887106e86eb8c00fb002c3a14d32518f742d0 Mon Sep 17 00:00:00 2001
+From: SunGXEngine <build@localhost>
+Date: Sun, 13 Dec 2026 17:19:00 +0100
+Subject: [PATCH] hw/display/cg6: optionally run the FBC/TEC on the SunGXEngine
+ RTL
+
+SPDX-License-Identifier: GPL-2.0-or-later (as hw/display/cg6.c);
+hw/display/gxe_rtl.h is MIT (SunGXEngine, cosim/rtl/gxe_rtl.h).
+
+With GXE_RTL naming libgxertl.so (SunGXEngine, cosim/rtl), every FBC/TEC
+access goes to the Verilated SunGXEngine, which draws into this card's
+VRAM.  DAC, FHC and THC stay here, as on SBusFPGA; FHC.CONFIG and the
+vertical blanks are passed on.  With GXE_RTL_CHECK=1, this file's FBC runs
+alongside on a scratch VRAM and register reads that differ are reported,
+once per register and bit pattern, with counts at exit.
+
+Without GXE_RTL nothing changes.
+---
+ hw/display/cg6.c     | 254 +++++++++++++++++++++++++++++++++++++++++++
+ hw/display/gxe_rtl.h |  61 +++++++++++
+ 2 files changed, 315 insertions(+)
+ create mode 100644 hw/display/gxe_rtl.h
+
+diff --git a/hw/display/cg6.c b/hw/display/cg6.c
+index c29f13ef05..af0b7ac9fb 100644
+--- a/hw/display/cg6.c
++++ b/hw/display/cg6.c
+@@ -38,6 +38,9 @@
+ #include "hw/display/cg6.h"
+ #include "migration/vmstate.h"
+ #include "qom/object.h"
++#include "qemu/error-report.h"
++#include <dlfcn.h>
++#include "gxe_rtl.h"
+ #include "ui/console.h"
+ #include "trace.h"
+ 
+@@ -234,6 +237,47 @@ struct CG6State {
+     uint32_t tec[0x200 / 4];
+ };
+ 
++/*
++ * SunGXEngine co-simulation (SunGXEngine, cosim/)
++ *
++ * With GXE_RTL naming libgxertl.so, the FBC and TEC are the Verilated
++ * SunGXEngine instead of this file's: every FBC/TEC access goes to it, and it
++ * draws straight into this card's VRAM.  DAC, FHC and THC stay here, as they
++ * do on SBusFPGA.  With GXE_RTL_CHECK=1 as well, this file's FBC still runs,
++ * on registers of its own and a scratch VRAM, and register reads that differ
++ * from the RTL's are reported.  Without GXE_RTL nothing changes.
++ */
++
++static struct {
++    GxeRtl *r;
++    bool check;
++    uint8_t *scratch;
++    int64_t frame;
++    uint64_t accesses, mismatches;
++    struct {
++        uint32_t reg, diff, rtl, model;
++        uint64_t n;
++    } kinds[32];
++    int nkinds;
++    uint32_t (*abi)(void);
++    GxeRtl *(*make)(uint8_t *, uint32_t, uint32_t);
++    void (*reset)(GxeRtl *);
++    uint32_t (*read)(GxeRtl *, uint32_t, unsigned);
++    void (*write)(GxeRtl *, uint32_t, uint32_t, unsigned);
++    void (*set_config)(GxeRtl *, uint32_t);
++    void (*vblank)(GxeRtl *);
++    int (*take_dirty)(GxeRtl *, uint32_t *, uint32_t *);
++    uint64_t (*cycles)(GxeRtl *);
++    uint64_t (*max_access)(GxeRtl *);
++} gxe;
++
++static bool gxe_on(void)
++{
++    return gxe.r != NULL;
++}
++
++static uint64_t gxe_fbc_read(CG6State *s, hwaddr addr, unsigned size);
++
+ /* An inclusive rectangle, empty if x0 > x1 or y0 > y1 */
+ typedef struct CG6Rect {
+     int x0, y0, x1, y1;
+@@ -653,6 +697,9 @@ static void cg6_fhc_write(void *opaque, hwaddr addr, uint64_t val,
+     } else if (addr == 0) {
+         s->fhc_config = (s->fhc_config & FHC_RO_MASK) | (val & ~FHC_RO_MASK);
+         s->full_update = true;
++        if (gxe_on()) {
++            gxe.set_config(gxe.r, s->fhc_config);
++        }
+         if (val & FHC_LITTLE_ENDIAN) {
+             qemu_log_mask(LOG_UNIMP, "cg6: little endian mode\n");
+         }
+@@ -1312,6 +1359,10 @@ static uint64_t cg6_fbc_read(void *opaque, hwaddr addr, unsigned size)
+     hwaddr reg = addr & ~3;
+     uint32_t val = 0;
+ 
++    if (gxe_on()) {
++        return gxe_fbc_read(s, addr, size);
++    }
++
+     if (reg < 0x1000) {
+         val = cg6_fbc_reg_read(s, reg);
+     } else if (reg - 0x1000 < sizeof(s->tec)) {
+@@ -1325,12 +1376,209 @@ static uint64_t cg6_fbc_read(void *opaque, hwaddr addr, unsigned size)
+     return extract32(val, 8 * (4 - size - (addr & 3)), 8 * size);
+ }
+ 
++static void cg6_fbc_model_write(CG6State *s, hwaddr addr, uint32_t val,
++                                unsigned size);
++
++static void *gxe_sym(void *lib, const char *name)
++{
++    void *p = dlsym(lib, name);
++
++    if (!p) {
++        error_report("cg6: GXE_RTL: no %s", name);
++        exit(1);
++    }
++    return p;
++}
++
++static void gxe_report(void)
++{
++    fprintf(stderr, "cg6: SunGXEngine RTL: %" PRIu64 " FBC/TEC accesses, "
++            "%" PRIu64 " clocks, longest access %" PRIu64 " clocks",
++            gxe.accesses, gxe.cycles(gxe.r), gxe.max_access(gxe.r));
++    if (gxe.check) {
++        fprintf(stderr, ", %" PRIu64 " reads differ from QEMU's FBC",
++                gxe.mismatches);
++    }
++    fprintf(stderr, "\n");
++    for (int i = 0; i < gxe.nkinds; i++) {
++        fprintf(stderr, "cg6:   0x%03x differs in 0x%08x, %" PRIu64
++                " times; first RTL 0x%08x, QEMU 0x%08x\n", gxe.kinds[i].reg,
++                gxe.kinds[i].diff, gxe.kinds[i].n, gxe.kinds[i].rtl,
++                gxe.kinds[i].model);
++    }
++}
++
++static void gxe_open(CG6State *s)
++{
++    const char *path = getenv("GXE_RTL");
++    const char *check = getenv("GXE_RTL_CHECK");
++    void *lib;
++
++    if (!path || !*path) {
++        return;
++    }
++    lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
++    if (!lib) {
++        error_report("cg6: GXE_RTL: %s", dlerror());
++        exit(1);
++    }
++    gxe.abi = gxe_sym(lib, "gxe_rtl_abi");
++    gxe.make = gxe_sym(lib, "gxe_rtl_new");
++    gxe.reset = gxe_sym(lib, "gxe_rtl_reset");
++    gxe.read = gxe_sym(lib, "gxe_rtl_read");
++    gxe.write = gxe_sym(lib, "gxe_rtl_write");
++    gxe.set_config = gxe_sym(lib, "gxe_rtl_set_config");
++    gxe.vblank = gxe_sym(lib, "gxe_rtl_vblank");
++    gxe.take_dirty = gxe_sym(lib, "gxe_rtl_take_dirty");
++    gxe.cycles = gxe_sym(lib, "gxe_rtl_cycles");
++    gxe.max_access = gxe_sym(lib, "gxe_rtl_max_access");
++    if (gxe.abi() != GXE_RTL_ABI) {
++        error_report("cg6: GXE_RTL: ABI %u, expected %u", gxe.abi(),
++                     GXE_RTL_ABI);
++        exit(1);
++    }
++    gxe.r = gxe.make(s->vram, CG6_VRAM_SIZE, s->fhc_config);
++    if (!gxe.r) {
++        error_report("cg6: GXE_RTL: cannot use %d KiB of VRAM",
++                     (int)(CG6_VRAM_SIZE / 1024));
++        exit(1);
++    }
++    gxe.check = check && *check && strcmp(check, "0");
++    if (gxe.check) {
++        gxe.scratch = g_malloc0(CG6_VRAM_SIZE);
++    }
++    gxe.frame = cg6_frame();
++    atexit(gxe_report);
++    info_report("cg6: FBC/TEC are the SunGXEngine RTL (%s)%s", path,
++                gxe.check ? ", checked against QEMU's" : "");
++}
++
++/* Before an access: the vertical blanks since the last one.  After it: mark
++ * what the RTL drew. */
++static void gxe_before(void)
++{
++    int64_t frame = cg6_frame();
++
++    if (frame != gxe.frame) {
++        gxe.frame = frame;
++        gxe.vblank(gxe.r);
++    }
++    gxe.accesses++;
++}
++
++static void gxe_after(CG6State *s)
++{
++    uint32_t lo, hi;
++
++    if (gxe.take_dirty(gxe.r, &lo, &hi)) {
++        memory_region_set_dirty(&s->vram_mem, lo, hi - lo + 1);
++    }
++}
++
++/* This file's FBC, run on the scratch VRAM, for GXE_RTL_CHECK. */
++static uint32_t gxe_model_read(CG6State *s, hwaddr reg)
++{
++    uint8_t *vram = s->vram;
++    uint32_t val = 0;
++
++    s->vram = gxe.scratch;
++    if (reg < 0x1000) {
++        val = cg6_fbc_reg_read(s, reg);
++    } else if (reg - 0x1000 < sizeof(s->tec)) {
++        val = s->tec[(reg - 0x1000) / 4];
++    }
++    s->vram = vram;
++    return val;
++}
++
++static void gxe_check_read(CG6State *s, hwaddr reg, uint32_t rtl)
++{
++    uint32_t model = gxe_model_read(s, reg);
++    /* Timing, and what depends on VRAM contents (scratch here) */
++    uint32_t mask = ~0u;
++
++    if (reg == 0x010 || reg == 0x014 || reg == 0x018) {
++        mask = ~((1u << 29) | (1u << 28));
++    } else if (reg == 0x004) {
++        mask = ~MISC_VBLANK;
++    } else if (reg == 0x01c) {
++        mask = 0;
++    }
++    uint32_t diff = (rtl ^ model) & mask;
++    int i;
++
++    if (!diff) {
++        return;
++    }
++    gxe.mismatches++;
++    for (i = 0; i < gxe.nkinds; i++) {
++        if (gxe.kinds[i].reg == reg && gxe.kinds[i].diff == diff) {
++            break;
++        }
++    }
++    if (i == gxe.nkinds && i < ARRAY_SIZE(gxe.kinds)) {
++        gxe.kinds[i].reg = reg;
++        gxe.kinds[i].diff = diff;
++        gxe.kinds[i].rtl = rtl;
++        gxe.kinds[i].model = model;
++        gxe.nkinds++;
++        fprintf(stderr, "cg6: GXE_RTL_CHECK: read 0x%03" HWADDR_PRIx
++                ": RTL 0x%08x, QEMU 0x%08x (access %" PRIu64 ")\n", reg, rtl,
++                model, gxe.accesses);
++    }
++    if (i < gxe.nkinds) {
++        gxe.kinds[i].n++;
++    }
++}
++
++static uint64_t gxe_fbc_read(CG6State *s, hwaddr addr, unsigned size)
++{
++    uint32_t val;
++
++    gxe_before();
++    val = gxe.read(gxe.r, addr, size);
++    gxe_after(s);
++    if (gxe.check) {
++        gxe_check_read(s, addr & ~3, val);
++    }
++    trace_cg6_read("fbc", addr, val, size);
++    return extract32(val, 8 * (4 - size - (addr & 3)), 8 * size);
++}
++
++static void gxe_fbc_write(CG6State *s, hwaddr addr, uint64_t val,
++                          unsigned size)
++{
++    uint8_t *vram = s->vram;
++
++    trace_cg6_write("fbc", addr, val, size);
++    gxe_before();
++    gxe.write(gxe.r, addr, (uint32_t)val << (8 * (4 - size - (addr & 3))),
++              size);
++    gxe_after(s);
++    if (gxe.check) {
++        /* Keep this file's registers in step, drawing into scratch */
++        s->vram = gxe.scratch;
++        cg6_fbc_model_write(s, addr, val, size);
++        s->vram = vram;
++    }
++}
++
+ static void cg6_fbc_write(void *opaque, hwaddr addr, uint64_t val,
+                           unsigned size)
+ {
+     CG6State *s = opaque;
+ 
++    if (gxe_on()) {
++        gxe_fbc_write(s, addr, val, size);
++        return;
++    }
+     trace_cg6_write("fbc", addr, val, size);
++    cg6_fbc_model_write(s, addr, val, size);
++}
++
++static void cg6_fbc_model_write(CG6State *s, hwaddr addr, uint32_t val,
++                                unsigned size)
++{
+     if (size != 4) {
+         qemu_log_mask(LOG_GUEST_ERROR, "cg6: %u-byte write to FBC/TEC register "
+                       "0x%" HWADDR_PRIx " ignored\n", size, addr);
+@@ -1423,6 +1671,7 @@ static void cg6_realize(DeviceState *dev, Error **errp)
+     s->vblank_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cg6_vblank, s);
+ 
+     s->con = graphic_console_init(dev, 0, &cg6_gfx_ops, s);
++    gxe_open(s);
+     qemu_console_resize(s->con, CG6_WIDTH, CG6_HEIGHT);
+ }
+ 
+@@ -1471,6 +1720,11 @@ static void cg6_reset(DeviceState *dev)
+     memset(s->pattern, 0, sizeof(s->pattern));
+     memset(s->tec, 0, sizeof(s->tec));
+ 
++    if (gxe_on()) {
++        gxe.reset(gxe.r);
++        gxe.set_config(gxe.r, s->fhc_config);
++        gxe.frame = cg6_frame();
++    }
+     s->full_update = true;
+ }
+ 
+diff --git a/hw/display/gxe_rtl.h b/hw/display/gxe_rtl.h
+new file mode 100644
+index 0000000000..ea76e0373c
+--- /dev/null
++++ b/hw/display/gxe_rtl.h
+@@ -0,0 +1,61 @@
++/* SPDX-License-Identifier: MIT
++ *
++ * The C interface between QEMU's cg6 and the Verilated SunGXEngine (after
++ * RD5480's rd5480_rtl.h).  MIT, because a copy of it goes into QEMU.
++ *
++ * QEMU keeps the DAC, FHC and THC, as SBusFPGA does; the library is the FBC
++ * and TEC (gxe_top with HAS_SYS_REGS = 0).  Its VRAM is a buffer the caller
++ * owns: QEMU's own VRAM, or a shadow of it.
++ *
++ * Nothing runs in the background: every access runs the simulation until
++ * the access has completed and the engine is idle again, so when a call
++ * returns, VRAM is up to date.
++ */
++
++#ifndef GXE_RTL_H
++#define GXE_RTL_H
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define GXE_RTL_ABI 1
++
++typedef struct GxeRtl GxeRtl;
++
++/* Bumped whenever anything below changes shape.  The caller checks it. */
++uint32_t gxe_rtl_abi(void);
++
++/* vram: size bytes; NULL if the library was not built for that size.
++ * config: FHC.CONFIG (RES sets the pitch). */
++GxeRtl *gxe_rtl_new(uint8_t *vram, uint32_t size, uint32_t config);
++void gxe_rtl_free(GxeRtl *r);
++void gxe_rtl_reset(GxeRtl *r);
++
++/* Draw into another buffer of the same size from now on. */
++void gxe_rtl_set_vram(GxeRtl *r, uint8_t *vram);
++
++/* FBC (off 0x0000-0x0FFF) and TEC (0x1000-0x1FFF).  size 1, 2 or 4 bytes at
++ * off; value as the register's 32 bits, big-endian lanes (a byte at off & 3
++ * == 0 is bits 31:24).  A read returns the whole register. */
++uint32_t gxe_rtl_read(GxeRtl *r, uint32_t off, unsigned size);
++void gxe_rtl_write(GxeRtl *r, uint32_t off, uint32_t value, unsigned size);
++
++/* FHC.CONFIG changed; one vertical blank went by. */
++void gxe_rtl_set_config(GxeRtl *r, uint32_t config);
++void gxe_rtl_vblank(GxeRtl *r);
++
++/* VRAM bytes written since the last call, as [*lo, *hi].  0 if none. */
++int gxe_rtl_take_dirty(GxeRtl *r, uint32_t *lo, uint32_t *hi);
++
++/* Diagnostics: simulated clocks, and the longest single access in clocks. */
++uint64_t gxe_rtl_cycles(GxeRtl *r);
++uint64_t gxe_rtl_max_access(GxeRtl *r);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* GXE_RTL_H */
+-- 
+2.47.3
+

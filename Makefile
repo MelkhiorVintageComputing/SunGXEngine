@@ -75,7 +75,7 @@ VFLAGS := --cc --exe --build --trace -Wall \
           --top-module $(TOP) $(GEN) -Mdir $(OBJDIR) -o gxe_tb \
           -CFLAGS "-I$(CURDIR)/$(TB_CPP) -I$(CURDIR)/$(GX_DOC) -DMEM_DW=$(MEM_DW) -DVRAM_LOG2=$(VRAM_LOG2) -DCHUNK=$(CHUNK) -DHAS_SYS_REGS=$(HAS_SYS_REGS) -DHAS_POLY=$(HAS_POLY) -DRTY_CLKS=$(RTY_CLKS) -DGXE_LAYOUT='\"$(CURDIR)/$(LAYOUT)\"' -DGXE_TRACES='\"$(CURDIR)/work/traces\"' -O2 -std=c++14 -Wall -Wno-unused-parameter"
 
-.PHONY: all test test-all wave lint lint-icarus synth list clean qemu traces litex-probe
+.PHONY: all test test-all wave lint lint-icarus synth list clean qemu traces litex-probe cosim
 
 all: $(BIN) $(LAYOUT)
 
@@ -149,6 +149,12 @@ traces:
 	$(PYTHON) scripts/qemu-trace.py work/traces/prom301 --settle 4
 	$(PYTHON) scripts/qemu-trace.py work/traces/prom301-scroll --settle 2 \
 	  --keys 'kb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\nkb\n'
+
+# M5: the RTL as QEMU's FBC/TEC, compared with QEMU's own (cosim/README.md)
+cosim:
+	@test -x work/qemu/build/qemu-system-m68k || { echo "run make qemu first"; exit 1; }
+	$(MAKE) -C cosim/rtl check
+	$(PYTHON) cosim/run-cosim.py
 
 # M1b: litex/gxe.py inside a LiteX SoC, generated, then linted with the RTL
 # (no pin or width warnings on the instance allowed) and elaborated by Yosys.

@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CERN-OHL-S-2.0
+#
+# M5 co-simulation: run a workload in QEMU twice, once with QEMU's own FBC
+# and once with the SunGXEngine RTL as the FBC/TEC (GXE_RTL), and compare
+# the screens and the VRAM.  The RTL run also has GXE_RTL_CHECK on: QEMU's
+# FBC runs alongside it and register reads that differ are listed.
+#
+#   cosim/run-cosim.py [boot|scroll ...]     default: both
+#
+# Needs make qemu (which applies cosim/qemu-patches) and
+# make -C cosim/rtl.  Results in work/runs/<workload>-{ref,rtl}.*
+
+import argparse
+import filecmp
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIB = os.path.join(ROOT, "work/lib/libgxertl.so")
+RUNS = os.path.join(ROOT, "work/runs")
+TRACE = os.path.join(ROOT, "scripts/qemu-trace.py")
+
+WORKLOADS = {
+    "boot": [],
+    "scroll": ["--keys", "kb\\n" * 12],     # 12 unknown commands: the screen scrolls
+}
+
+# Differences known and explained (doc/errata.md), as (register, bits).
+KNOWN = {
+    (0x010, 0x00000018): "errata #7: STATUS DRAW_HW/SW for leftover vertices (HAS_POLY=0)",
+}
+
+
+def run(name, rtl):
+    out = os.path.join(RUNS, f"{name}-{'rtl' if rtl else 'ref'}")
+    env = dict(os.environ)
+    env.pop("GXE_RTL", None)
+    if rtl:
+        env["GXE_RTL"] = LIB
+        env["GXE_RTL_CHECK"] = "1"
+    p = subprocess.run([sys.executable, TRACE, out, "--timeout", "900"] + WORKLOADS[name],
+                       env=env, capture_output=True, text=True)
+    if p.returncode:
+        sys.exit(f"{name}: QEMU run failed:\n{p.stdout}{p.stderr}")
+    return out, p.stderr
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("workloads", nargs="*", metavar="WORKLOAD", help=" ".join(WORKLOADS))
+    a = ap.parse_args()
+    for w in a.workloads:
+        if w not in WORKLOADS:
+            ap.error(f"unknown workload {w}")
+    a.workloads = a.workloads or list(WORKLOADS)
+    if not os.path.exists(LIB):
+        sys.exit(f"{LIB} missing: make -C cosim/rtl")
+    hdr = os.path.join(ROOT, "work/qemu/hw/display/gxe_rtl.h")
+    if not os.path.exists(hdr) or not filecmp.cmp(hdr, os.path.join(ROOT, "cosim/rtl/gxe_rtl.h"),
+                                                  shallow=False):
+        sys.exit("QEMU's gxe_rtl.h is missing or differs from cosim/rtl's: make qemu")
+    os.makedirs(RUNS, exist_ok=True)
+    bad = 0
+    for name in a.workloads:
+        ref, _ = run(name, False)
+        rtl, log = run(name, True)
+        if "SunGXEngine RTL" not in log:
+            sys.exit(f"{name}: QEMU did not load the RTL:\n{log}")
+        same = {ext: filecmp.cmp(ref + ext, rtl + ext, shallow=False) for ext in (".ppm", ".vram")}
+        summary = next(l for l in log.splitlines() if "SunGXEngine RTL:" in l)
+        unexplained = []
+        for m in re.finditer(r"0x([0-9a-f]+) differs in 0x([0-9a-f]+), (\d+) times(.*)", log):
+            reg, bits, n = int(m[1], 16), int(m[2], 16), int(m[3])
+            why = KNOWN.get((reg, bits))
+            print(f"  {name}: reads of 0x{reg:03x} differ in 0x{bits:08x}, {n} times: "
+                  f"{why or 'UNEXPLAINED' + m[4]}")
+            if not why:
+                unexplained.append(reg)
+        ok = all(same.values()) and not unexplained
+        bad += not ok
+        print(f"{name}: screen {'identical' if same['.ppm'] else 'DIFFERS'}, "
+              f"VRAM {'identical' if same['.vram'] else 'DIFFERS'}; "
+              f"{summary.split(': ', 2)[-1]}")
+    print("co-simulation", "FAILED" if bad else "passed")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

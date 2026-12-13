@@ -20,7 +20,8 @@
 // Each is floor((A + k B) / D) with A, B >= 0 (mirrored for dx < 0), kept as
 // a quotient and a remainder: one division at the start (16 clocks), then
 // per row two adds side by side (r + B mod D, r + B mod D - D) and a select.
-// The row's extent comes out two clocks after a step.
+// The row's extent comes out two clocks after a step.  Set-up takes 20
+// clocks: order the ends, measure the edge, divide, set up the stepper.
 //
 //   x-major:   D = 2dy, B = 2|dx|, n = ceil((2k+1)|dx| / 2dy), from |dx| / 2dy
 //   y-major:   D = 2dy, B = 2|dx|, A = dy (dx >= 0) or dy - 1 (dx < 0)
@@ -58,37 +59,41 @@ module gxe_edge (
   logic [16:0] dv_q, rem_q;
   logic [15:0] quo_q;
   logic [4:0]  cnt_q;
-  logic        div_q, done_q, rdy_q;
+  logic        go_q, div_q, done_q, rdy_q;
 
   wire [17:0] rem_sh = {rem_q, quo_q[15]};
   wire [17:0] rem_sub = rem_sh - {1'b0, dv_q};
 
   always_ff @(posedge clk_i) begin
-    logic signed [15:0] xa, ya, xb, yb;
     logic signed [16:0] dx;
     logic [15:0] adx, dy;
     logic [16:0] r1, q1;
     logic signed [17:0] rd;
+    go_q <= 1'b0;
     if (start_i) begin
-      // ends in row order
+      // the ends in row order; the rest the next clock (for timing)
       if (ya_i > yb_i) begin
-        xa = xb_i; ya = yb_i; xb = xa_i; yb = ya_i;
+        xa_q <= xb_i; ya_q <= yb_i; xb_q <= xa_i; yb_q <= ya_i;
       end else begin
-        xa = xa_i; ya = ya_i; xb = xb_i; yb = yb_i;
+        xa_q <= xa_i; ya_q <= ya_i; xb_q <= xb_i; yb_q <= yb_i;
       end
-      dx  = 17'(xb) - 17'(xa);
+      ov_q   <= overlap_i;
+      yc_q   <= y0_i;
+      go_q   <= 1'b1;
+      div_q  <= 1'b0;
+      done_q <= 1'b0;
+      cnt_q  <= '0;
+    end else if (go_q) begin
+      dx  = 17'(xb_q) - 17'(xa_q);
       adx = dx[16] ? 16'(-dx) : dx[15:0];
-      dy  = 16'(yb - ya);
-      xa_q <= xa;  xb_q <= xb;  ya_q <= ya;  yb_q <= yb;
+      dy  = 16'(yb_q - ya_q);
       neg_q   <= dx[16];
       adx_q   <= adx;
       dy_q    <= dy;
-      ov_q    <= overlap_i;
       horiz_q <= dy == 16'd0;
       xmaj_q  <= adx > dy;
-      yc_q    <= y0_i;
-      d_q     <= overlap_i ? {dy, 1'b0} : {1'b0, dy};
-      dv_q    <= overlap_i ? {dy, 1'b0} : {1'b0, dy};
+      d_q     <= ov_q ? {dy, 1'b0} : {1'b0, dy};
+      dv_q    <= ov_q ? {dy, 1'b0} : {1'b0, dy};
       rem_q   <= '0;
       quo_q   <= adx;
       cnt_q   <= '0;
@@ -160,6 +165,7 @@ module gxe_edge (
       end
     end
     if (rst_i) begin
+      go_q   <= 1'b0;
       div_q  <= 1'b0;
       done_q <= 1'b0;
       cnt_q  <= '0;

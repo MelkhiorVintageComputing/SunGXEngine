@@ -80,6 +80,30 @@ TEST(font_color8_read) {
   CHECK_EQ(gx_compare(env), std::string());
 }
 
+// Reads that start left of the screen or straddle a bus word: every X0 from
+// -4 to 2 * 16 (a word is up to 16 pixels), so every offset in a word and
+// every part of the read off screen.  The mirror compares each read.
+TEST(font_color8_read_edges) {
+  gx_setup(env, 45);
+  GxDriver& d = env.drv();
+  glyph_setup(d, 0, 20, 4, false);
+  d.fbc_w(GX_FBC_AUTOINCX, 0);
+  d.fbc_w(GX_FBC_AUTOINCY, 0);
+  // the pixels of row 20 differ from one another
+  d.fbc_w(GX_FBC_RASTEROP, 0xA980CCCCu);
+  for (int x = 0; x < 64; x += 4) {
+    d.fbc_w(GX_FBC_X0, x);
+    d.fbc_w(GX_FBC_FONT, 0x10111213u + 0x04040404u * x);
+  }
+  for (int x = -4; x <= 32; x++) {
+    d.fbc_w(GX_FBC_X0, uint32_t(x));
+    d.fbc_w(GX_FBC_Y0, 20);
+    d.fbc_r(GX_FBC_FONT);
+  }
+  CHECK_DRV(d.ok());
+  CHECK_EQ(gx_compare(env), std::string());
+}
+
 TEST(font_random) {
   gx_setup(env, 43);
   Rng rng(44);

@@ -330,8 +330,8 @@ accesses waiting up to 3.3 ms behind a clear or a scroll, which led to
 `RTY_CLKS` and retry-safe FONT reads (errata #8). Also added: the gx-spec 10
 recipes (text, wide bitmaps, stencils, upload/readback, pattern fill,
 NONOVERLAP, pixrect's fill), the §11 context switch, and memory traffic
-rules. Measured for M8: a full-screen fill takes 2.7 ms at 64 bits, about
-2 clocks per bus word.
+rules. Measured then: a full-screen fill took 2.7 ms at 64 bits, about
+2 clocks per bus word (1.06 since M8).
 
 M1b: `litex/gxe.py` (`GXEngine`, and `GXEAccel` as a drop-in for
 SBusFPGA's `CG6Accel`) elaborates in a mainline LiteX SoC (`make
@@ -366,7 +366,45 @@ now keep all 32 bits). OpenWindows 2.0 (`openwin`) too, after errata #12:
 `busy_o` and STATUS.BUSY now cover a FONT word from its ACK, and integrators
 hold direct VRAM accesses while `busy_o` is high, because OpenWindows writes
 VRAM right after FONT without waiting. Still to do for M7: workloads that use
-the mouse (menus, moving windows, xnews' lines and polygons).
+the mouse (menus, moving windows, xnews' lines and polygons). The SunView
+demos in `/usr/demo/sunview1` animate without end, so they cannot end in a
+screen to compare; `qemu-trace.py` now sends mouse moves and clicks
+(`!move`, `!click`) for such workloads.
+
+M8 (first part), throughput and timing. A chunk's write is issued with the
+computation of its first word (the master reads WBUF a beat at a time, one
+clock behind), and the next chunk's bounds are worked out while the current
+one is on the bus, so it starts the clock after the write is done. Measured
+by the `perf_` tests (full screen, 0 wait states, 32-word chunks):
+
+| | 64 bits | 128 bits |
+|---|--:|--:|
+| fill, clocks per bus word | 1.06 (was 2.12) | 1.08 |
+| BLIT, per word read or written | 1.04 (was 1.57) | 1.06 |
+| XOR fill (read-modify-write) | 1.05 (was 1.58) | 1.06 |
+
+What is left is an idle bus clock between runs and three clocks a row; the
+tests hold each configuration to that, so a regression fails them.
+
+`make ooc` (Vivado 2025.2, out of context, place and route, 9.09 ns):
+
+| Part | `MEM_DW` | Sys regs | Rasteriser | Fmax | LUTs (of them LUT RAM) | FFs | BRAM36 |
+|---|--:|:-:|:-:|--:|--:|--:|--:|
+| XC7A100T-1 | 64 | yes | yes | 117.0 | 9,330 (736) | 4,946 | 0.5 |
+| XC7A100T-1 | 128 | yes | yes | 115.6 | 10,179 (996) | 5,079 | 0.5 |
+| XC7A35T-1 | 128 | no | yes | 115.4 | 9,777 (964) | 4,561 | 0 |
+| XC7A35T-1 | 128 | no | no | 116.1 | 7,059 (964) | 3,076 | 0 |
+
+The first run gave 93.6 MHz and 12.9k LUTs on the A35T. The fixes: the
+vertices' bounding box, BLIT's offsets and the rectangle test are worked out
+in S_ATTR, a clock before the clip; a quad row's span test compares bounds
+side by side; each edge walker takes a clock to order its ends before
+measuring them; the FONT read picks its word from X0's low bits; and DBUF,
+which the FONT read no longer reads at fixed addresses, is LUT RAM instead
+of 32 × `MEM_DW` flip-flops. On the A35T the engine is 47% of the LUTs with
+the rasteriser, 34% without; the four edge walkers are about 2.6k LUTs and
+the FBC (registers, classifier, queues) about 3.8k. The budget against what
+SBusFPGA's `cg6_accel` uses today still needs that design's own build.
 
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.

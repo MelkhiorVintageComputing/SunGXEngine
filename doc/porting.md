@@ -19,7 +19,10 @@ provides `GXEAccel`, with `CG6Accel`'s constructor and its `bus`:
 - no microcode ROM/RAM, no R5 masters;
 - `has_poly=False` leaves out the rasteriser if the A35T is short of room:
   quads that are not rectangles then report DRAW_SOFTWARE, and NetBSD and
-  X draw them in software, as they do for any DRAW_SOFTWARE.
+  X draw them in software, as they do for any DRAW_SOFTWARE. Out of context
+  on the A35T at 128 bits the engine takes about 9.8k LUTs with the
+  rasteriser and 7.1k without (`make ooc`, doc/PLAN.md M8), and no BRAM;
+  the VexRiscv, its ROM and RAM it replaces come back.
 
 In `sbus_to_fpga_soc.py`, the `if (cg6):` block that builds the accelerator
 becomes:

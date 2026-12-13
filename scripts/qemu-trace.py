@@ -15,6 +15,10 @@
 # it instead of --settle.  --disk boots with a SCSI disk at target 0, which
 # QEMU's -snapshot keeps unchanged.  --no-trace saves no .trace (long runs).
 #
+# A line starting with "!" is a mouse step instead of text: "!move DX DY"
+# (relative, sent in steps of at most 4 pixels), "!down B", "!up B",
+# "!click B", with B one of left, middle, right.  It may carry "@N " too.
+#
 #   OUT_PREFIX.trace   one register access per line (scripts/README: format)
 #   OUT_PREFIX.vram    QEMU's VRAM, 1 MiB
 #   OUT_PREFIX.ppm     QEMU's screen
@@ -105,6 +109,27 @@ def send_keys(q, text):
         time.sleep(0.05)
 
 
+def mouse(q, cmd):
+    w = cmd.split()
+    if w[0] == "move":
+        dx, dy = int(w[1]), int(w[2])
+        while dx or dy:
+            sx = max(-4, min(4, dx))
+            sy = max(-4, min(4, dy))
+            q.cmd("input-send-event", events=[
+                {"type": "rel", "data": {"axis": "x", "value": sx}},
+                {"type": "rel", "data": {"axis": "y", "value": sy}}])
+            dx, dy = dx - sx, dy - sy
+            time.sleep(0.05)
+    elif w[0] in ("down", "up", "click"):
+        for down in ([True, False] if w[0] == "click" else [w[0] == "down"]):
+            q.cmd("input-send-event", events=[
+                {"type": "btn", "data": {"down": down, "button": w[1]}}])
+            time.sleep(0.2)
+    else:
+        raise ValueError(f"unknown mouse step {cmd!r}")
+
+
 def convert(log, out):
     n_in = n_out = 0
     prev, rep = None, 0
@@ -171,7 +196,10 @@ def main():
             m = re.match(r"@([0-9.]+) ", line)
             if m:
                 settle, line = float(m[1]), line[m.end():]
-            send_keys(q, line)
+            if line.startswith("!"):
+                mouse(q, line[1:].strip())
+            else:
+                send_keys(q, line)
             if not wait_quiet(log, settle, a.timeout):
                 print(f"warning: the card never went quiet after {line!r}", file=sys.stderr)
         q.cmd("stop")

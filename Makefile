@@ -76,7 +76,7 @@ VFLAGS := --cc --exe --build --trace -Wall \
           --top-module $(TOP) $(GEN) -Mdir $(OBJDIR) -o gxe_tb \
           -CFLAGS "-I$(CURDIR)/$(TB_CPP) -I$(CURDIR)/$(GX_DOC) -DMEM_DW=$(MEM_DW) -DVRAM_LOG2=$(VRAM_LOG2) -DCHUNK=$(CHUNK) -DHAS_SYS_REGS=$(HAS_SYS_REGS) -DHAS_POLY=$(HAS_POLY) -DRTY_CLKS=$(RTY_CLKS) -DGXE_LAYOUT='\"$(CURDIR)/$(LAYOUT)\"' -DGXE_TRACES='\"$(CURDIR)/work/traces\"' -O2 -std=c++14 -Wall -Wno-unused-parameter"
 
-.PHONY: all test test-all wave lint lint-icarus synth list clean qemu traces litex-probe cosim
+.PHONY: all test test-all wave lint lint-icarus synth list clean qemu traces litex-probe cosim ooc
 
 all: $(BIN) $(LAYOUT)
 
@@ -174,6 +174,31 @@ litex-probe:
 	  $(YOSYS) -q -p "read_verilog -sv $(RTL) $$out/probe.v; hierarchy -check -top probe; proc; opt" \
 	    > $$out.yosys 2>&1 || { cat $$out.yosys; exit 1; }; \
 	  echo "MEM_DW=$$dw: LiteX SoC generated, linted and elaborated"; \
+	done
+
+# Vivado out of context, -1 speed grade: Fmax and area of gxe_top.  The gate
+# is 110 MHz (doc/PLAN.md D3): 9.09 ns with no slack left.  Each OOC_CFGS
+# entry is PART:MEM_DW:VRAM_LOG2:HAS_SYS_REGS:HAS_POLY (the A100T as in
+# Sun-3_FPGA, the A35T as in SBusFPGA); results in build/ooc/*/summary.txt.
+# A run takes several minutes on 4 threads.
+VIVADO_SETTINGS ?= /opt/Xilinx/2025.2/Vivado/settings64.sh
+OOC_PERIOD ?= 9.09
+OOC_CFGS   ?= xc7a100tfgg676-1:64:22:1:1 xc7a100tfgg676-1:128:22:1:1 \
+              xc7a35tftg256-1:128:20:0:1 xc7a35tftg256-1:128:20:0:0
+OOC_EXTRA  ?=                # more generics, e.g. OOC_EXTRA="CHUNK=16"
+
+ooc:
+	@for c in $(OOC_CFGS); do \
+	  IFS=: read part dw v sys poly <<< "$$c"; \
+	  out=$(CURDIR)/$(BUILD)/ooc/$${part}_dw$${dw}_v$${v}_s$${sys}_p$${poly}$(if $(OOC_EXTRA),_x); \
+	  mkdir -p $$out; \
+	  ( . $(VIVADO_SETTINGS) && cd $$out && OOC_PART=$$part \
+	    vivado -mode batch -nojournal -log vivado.log \
+	      -source $(CURDIR)/scripts/ooc-synth.tcl \
+	      -tclargs gxe_top $(OOC_PERIOD) $$out \
+	        "MEM_DW=$$dw VRAM_LOG2=$$v HAS_SYS_REGS=1'b$$sys HAS_POLY=1'b$$poly $(OOC_EXTRA)" \
+	      $(addprefix $(CURDIR)/,$(RTL)) > /dev/null ) || { echo "vivado failed, see $$out/vivado.log"; exit 1; }; \
+	  echo "$$part: $$(cat $$out/summary.txt)"; \
 	done
 
 clean:

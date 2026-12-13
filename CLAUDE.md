@@ -45,6 +45,7 @@ make synth                 # Yosys elaboration of every module
 make qemu                  # QEMU with the cg6 model, built under work/ (needs network once)
 make traces                # record PROM 3.0.1 (and, with the SunOS disk, OpenWindows) traces for trace_ tests
 make litex-probe           # litex/gxe.py in a LiteX SoC: generate, lint, elaborate (LITEX_PYTHON)
+make ooc                   # Vivado out of context, place and route: Fmax and area (OOC_CFGS); gate 110 MHz
 make cosim                 # QEMU with the RTL as its FBC vs QEMU's own (cosim/README.md)
 cosim/setup-sunos.sh; cosim/run-cosim.py sunos sunview   # SunOS 4.1.1 and SunView
 ```
@@ -73,7 +74,7 @@ The traces carry Sun's PROM font and stay in `work/`, uncommitted.
   set, every FBC/TEC access goes to the model too and reads are compared.
 - `tb/cpp/gx_check.*`: VRAM comparison.
 - Tests: `tb/cpp/tests/test_*.cpp`, prefixes `infra_ layout_ reg_ draw_ blit_ font_
-  mem_ recipe_ bus_ trace_`.
+  mem_ recipe_ bus_ trace_ perf_`.
 
 ## Conventions (as RD5480)
 

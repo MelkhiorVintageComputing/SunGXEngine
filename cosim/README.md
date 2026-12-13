@@ -88,13 +88,14 @@ MEM_DW = 64, HAS_POLY = 1 (`make -C cosim/rtl HAS_POLY=0` for the other):
 
 | Workload | Screen and VRAM vs QEMU | Clocks | Longest access | Reads that differ |
 |---|---|--:|--:|---|
-| boot | identical | 930,759 | 274,507 | none |
-| scroll | identical | 22,797,474 | 333,701 | none |
-| sunos | identical | 32,660,689 | 333,701 | none |
-| sunview | identical | 30,924,468 | 408,607 | none |
-| openwin | identical but for the pointer | 20,690,512 | 333,701 | none |
+| boot | identical | 594,965 | 136,807 | none |
+| scroll | identical | 15,320,699 | 222,470 | none |
+| sunos | identical | 22,960,146 | 222,470 | none |
+| sunview | identical | 21,511,943 | 270,907 | none |
+| openwin | identical but for the pointer | 14,536,026 | 222,470 | none |
 
-The five take 13 minutes together. The SunView run found errata #11 (undefined register bits read back). The
+Clocks are the engine's at 0 wait states, after M8's throughput work (about
+a third fewer than before it). The five take 13 minutes together. The SunView run found errata #11 (undefined register bits read back). The
 OpenWindows run found errata #12: software writes VRAM right after FONT
 without waiting for BUSY, and `busy_o` had a one-clock hole after a FONT
 write's ACK.

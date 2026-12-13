@@ -91,12 +91,14 @@ see that as an error:
   effect. The bridge retries it (SBus: ACK_RERUN; 68020: retry). Set *n*
   below the bridge's own timeout. SBusFPGA's gives up after about
   50 SBus clocks (2 µs, so `RTY_CLKS` ≤ ~150 at 100 MHz).
-- **A host that abandons a cycle on its own** (drops CYC before ACK) is safe
-  for every wait: a waiting FONT write has no effect until its ACK. A COLOR8
-  FONT read asks for its pixels once and keeps them for the next FONT read.
-  The one race left is a host that gives up in the very clock ACK arrives:
-  the access has then taken effect and is repeated. `RTY_CLKS` avoids it,
-  because the slave decides when to stop.
+- **A host that abandons a cycle on its own** (drops CYC before it has
+  sampled ACK) and retries is safe, even when it gives up on the very clock
+  edge the ACK appears. That is SBusFPGA's bridge, and LiteX buses have no
+  RTY. A FONT access takes effect in its ACK cycle, and only if the master
+  still holds the same access then. A compliant classic master keeps STB up
+  until the edge that samples ACK. A COLOR8 FONT read asks for its pixels
+  once and keeps them until a FONT read takes them.
+  (`bus_abort_races_ack` checks this; the bench host can provoke the race.)
 
 ## 4. Memory port
 

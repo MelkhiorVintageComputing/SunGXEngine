@@ -198,6 +198,11 @@ class WbHost {
   int abort_after = 0;
   // Clocks between a RTY or an abort and the retry.
   int retry_gap = 2;
+  // A bridge decides on the clock edge where the ACK appears, from what it
+  // saw before: it gives up even though the ACK has just arrived.  races()
+  // counts the aborts that met an ACK.
+  bool abort_races_ack = false;
+  uint64_t races() const { return races_; }
   uint64_t retries() const { return retries_; }
   uint64_t aborts() const { return aborts_; }
   // Bus cycles completed, for tests that count them.
@@ -208,7 +213,9 @@ class WbHost {
   void run_transaction();
   void deassert();
 
-  enum class St { Idle, Gap, Start, Wait };
+  // Hold: ACK (or ERR) seen; the strobe stays up until the clock edge that
+  // samples it has passed, as a synchronous master's does.
+  enum class St { Idle, Gap, Start, Wait, Hold };
 
   Sim& sim_;
   WbMasterPorts p_;
@@ -219,7 +226,7 @@ class WbHost {
   bool err_ = false;
   bool timeout_ = false;
   uint64_t cycles_ = 0;
-  uint64_t retries_ = 0, aborts_ = 0;
+  uint64_t retries_ = 0, aborts_ = 0, races_ = 0;
   int wait_ = 0, gap_ = 0;
 };
 

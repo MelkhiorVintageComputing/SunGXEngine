@@ -21,9 +21,15 @@
 // The last two can last as long as the commands queued ahead: milliseconds
 // behind a full-screen fill.  With RTY_CLKS > 0, an access that has waited
 // that long ends with RTY instead, without any effect, for a bridge to turn
-// into a retry (SBus rerun, 68020 retry).  A FONT read's pixels, once asked
-// for, are kept for the next FONT read, so a retried (or abandoned) read
-// neither asks twice nor loses its result.
+// into a retry (SBus rerun, 68020 retry).
+//
+// A bridge may also give up on its own and retry (SBusFPGA's does, after
+// ~50 SBus clocks), and it may do so in the very clock the ACK appears.  So
+// a FONT access takes effect in its ACK cycle, and only if the master is
+// still there to see the ACK: a FONT write is pushed then, a FONT read's
+// pixels are consumed (and X0/X1/Y0 step on) then.  Pixels asked for and not
+// yet consumed are kept for the next FONT read, so a retried or abandoned
+// read neither asks twice nor loses its result.
 //
 // Registers are 32-bit (FBC manual ch.2): a write with SEL other than 1111 is
 // acknowledged and ignored.
@@ -122,8 +128,11 @@ module gxe_fbc #(
   assign cmd_o  = gxe_pkg::cmd_t'(cq_out);
   assign attr_o = gxe_pkg::attr_t'(aq_out);
 
-  wire can_push = (cq_count != CQ_CW'(CQ_DEPTH)) &&
-                  (!dirty_q || aq_count != AQ_CW'(AQ_DEPTH));
+  // A push is registered: count the one in flight.
+  wire [CQ_CW:0] cq_used = {1'b0, cq_count} + {{CQ_CW{1'b0}}, cq_push};
+  wire [AQ_CW:0] aq_used = {1'b0, aq_count} + {{AQ_CW{1'b0}}, aq_push};
+  wire can_push = (cq_used < (CQ_CW+1)'(CQ_DEPTH)) &&
+                  (!dirty_q || aq_used < (AQ_CW+1)'(AQ_DEPTH));
 
   // ---- helpers ----------------------------------------------------------------
   // Saturate a 32-bit coordinate to 16 bits: a far-away value stays far away.
@@ -311,6 +320,12 @@ module gxe_fbc #(
   // takes them (fontr_have_q).
   logic        fontr_have_q;
   logic [31:0] fontr_dat_q;
+  // A FONT access acknowledged this cycle, to take effect if the master is
+  // still there (see the header).
+  logic        fw_commit_q, fr_commit_q;
+  // The same access still on the bus (FONT, same direction)
+  wire         font_adr = wbs_adr_i == {1'b0, gxe_pkg::FBC_FONT[11:2]};
+  wire         present  = wbs_cyc_i && wbs_stb_i && font_adr && (wbs_we_i == fw_commit_q);
   // Clocks the current access has waited; with RTY_CLKS, when it gives up.
   localparam int WAIT_W = RTY_CLKS > 1 ? $clog2(RTY_CLKS) : 1;
   logic [WAIT_W-1:0] wait_q;
@@ -431,6 +446,30 @@ module gxe_fbc #(
       fontr_dat_q  <= fontr_data_i;
     end
 
+    // ---- FONT accesses take effect in their ACK cycle ------------------------
+    fw_commit_q <= 1'b0;
+    fr_commit_q <= 1'b0;
+    if (fw_commit_q && present) begin
+      if (font_pick) begin
+        if (font_in_clip) acc_pick_q <= 1'b1;
+      end else if (!mode_unimpl) begin
+        cq_push <= 1'b1;
+        aq_push <= dirty_q;
+        cq_in.kind     <= gxe_pkg::CMD_FONTW;
+        cq_in.new_attr <= dirty_q;
+        cq_in.x        <= {32'h0, sat16(x_q[1]), sat16(x_q[0])};
+        cq_in.y        <= {48'h0, sat16(y_q[0])};
+        cq_in.data     <= wbs_dat_i;
+      end
+    end
+    if ((fw_commit_q || fr_commit_q) && present) begin
+      if (fr_commit_q) fontr_have_q <= 1'b0;
+      x_q[0] <= x_q[0] + autoincx_q;
+      x_q[1] <= x_q[1] + autoincx_q;
+      y_q[0] <= y_q[0] + autoincy_q;
+      settle_q <= 2'(SETTLE);
+    end
+
     if (req && wbs_we_i) begin
       // ---------------------------------------------------------------- write
       v = wbs_dat_i;
@@ -453,21 +492,8 @@ module gxe_fbc #(
           end
         end else begin
           ack_q <= 1'b1;
-          if (font_pick) begin
-            if (font_in_clip) acc_pick_q <= 1'b1;
-          end else if (!mode_unimpl) begin
-            cq_push <= 1'b1;
-            aq_push <= dirty_q;
-            cq_in.kind     <= gxe_pkg::CMD_FONTW;
-            cq_in.new_attr <= dirty_q;
-            cq_in.x        <= {32'h0, sat16(x_q[1]), sat16(x_q[0])};
-            cq_in.y        <= {48'h0, sat16(y_q[0])};
-            cq_in.data     <= v;
-          end
-          x_q[0] <= x_q[0] + autoincx_q;
-          x_q[1] <= x_q[1] + autoincx_q;
-          y_q[0] <= y_q[0] + autoincy_q;
-          settle_q <= 2'(SETTLE);
+          fw_commit_q <= 1'b1;
+          wait_q <= '0;
         end
       end else begin
         ack_q <= 1'b1;
@@ -594,15 +620,11 @@ module gxe_fbc #(
           ack_q <= 1'b1;
           dat_q <= '0;
         end else if (fontr_have_q) begin
-          // the pixels are here: deliver, and only now step on
-          fontr_have_q <= 1'b0;
+          // the pixels are here: deliver (consumed in the ACK cycle)
           ack_q <= 1'b1;
           dat_q <= fontr_dat_q;
+          fr_commit_q <= 1'b1;
           wait_q <= '0;
-          x_q[0] <= x_q[0] + autoincx_q;
-          x_q[1] <= x_q[1] + autoincx_q;
-          y_q[0] <= y_q[0] + autoincy_q;
-          settle_q <= 2'(SETTLE);
         end else begin
           if (!fontr_wait_q && can_push) begin
             fontr_wait_q <= 1'b1;
@@ -633,6 +655,8 @@ module gxe_fbc #(
       wait_q <= '0;
       fontr_have_q <= 1'b0;
       fontr_dat_q <= '0;
+      fw_commit_q <= 1'b0;
+      fr_commit_q <= 1'b0;
       dat_q <= '0;
       settle_q <= '0;
       cq_push <= 1'b0;

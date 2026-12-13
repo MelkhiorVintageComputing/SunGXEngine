@@ -81,3 +81,46 @@ TEST(bus_font_read_abort) {
 }
 
 }  // namespace rtb
+
+namespace rtb {
+
+// SBusFPGA's bridge gives up on the edge where its timer runs out, even if
+// our ACK arrives on that same edge.  The FONT access must then not take
+// effect, since it will be retried.  Sweep the timeout so that the ACK lands
+// on the abort edge many times.
+TEST(bus_abort_races_ack) {
+  gx_setup(env, 74);
+  GxDriver& d = env.drv();
+  WbHost& h = env.fbc_host();
+  h.timeout_ps = 50 * MS;
+  h.abort_races_ack = true;
+  Rng rng(75);
+  for (int n = 3; n <= 9; n++) {
+    h.abort_after = n;
+    big_fill(d);
+    // FONT writes: COLOR1 text
+    d.fbc_w(GX_FBC_MISC, 0x00140000u);
+    d.fbc_w(GX_FBC_RASTEROP, 0xA980FC30u);
+    d.fbc_w(GX_FBC_AUTOINCX, 0);
+    d.fbc_w(GX_FBC_AUTOINCY, 1);
+    d.fbc_w(GX_FBC_X0, uint32_t(40 * n));
+    d.fbc_w(GX_FBC_X1, uint32_t(40 * n + 11));
+    d.fbc_w(GX_FBC_Y0, 50);
+    for (int r = 0; r < 30; r++) d.fbc_w(GX_FBC_FONT, rng.u32());
+    // FONT reads: COLOR8 readback
+    d.fbc_w(GX_FBC_MISC, 0x00120000u);
+    d.fbc_w(GX_FBC_AUTOINCX, 4);
+    d.fbc_w(GX_FBC_AUTOINCY, 0);
+    d.fbc_w(GX_FBC_X0, uint32_t(40 * n));
+    d.fbc_w(GX_FBC_X1, uint32_t(40 * n + 3));
+    d.fbc_w(GX_FBC_Y0, 60);
+    for (int r = 0; r < 10; r++) d.fbc_r(GX_FBC_FONT);
+    CHECK_DRV(d.ok());
+  }
+  note(std::to_string(h.races()) + " ACKs met an abort, " + std::to_string(h.aborts()) +
+       " aborts");
+  CHECK(h.races() > 0);
+  CHECK_EQ(gx_compare(env), std::string());
+}
+
+}  // namespace rtb

@@ -185,6 +185,10 @@ void WbHost::tick() {
     case St::Gap:
       if (--gap_ <= 0) st_ = St::Start;
       break;
+    case St::Hold:
+      deassert();
+      st_ = St::Idle;
+      break;
     case St::Start:
       *p_.cyc = 1;
       *p_.stb = 1;
@@ -196,15 +200,20 @@ void WbHost::tick() {
       wait_ = 0;
       break;
     case St::Wait:
-      if (*p_.err) {
-        err_ = true;
+      if (abort_races_ack && abort_after > 0 && wait_ + 1 >= abort_after) {
+        // timed out on this edge: whatever arrived with it is not seen
+        if (*p_.ack) races_++;
+        aborts_++;
         deassert();
-        st_ = St::Idle;
+        gap_ = retry_gap;
+        st_ = St::Gap;
+      } else if (*p_.err) {
+        err_ = true;
+        st_ = St::Hold;
         cycles_++;
       } else if (*p_.ack) {
         rdata_ = *p_.dat_r;
-        deassert();
-        st_ = St::Idle;
+        st_ = St::Hold;
         cycles_++;
       } else if (p_.rty && *p_.rty) {
         retries_++;

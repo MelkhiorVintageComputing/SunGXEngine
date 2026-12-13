@@ -1,0 +1,534 @@
+// SPDX-License-Identifier: CERN-OHL-S-2.0
+//
+// The drawing engine: executes the front end's commands against the
+// framebuffer, through a run-of-words memory port (gxe_wbm, later LiteDRAM).
+//
+// Each command becomes spans (one row, x_left..x_right, already clipped),
+// and each span is done in chunks of up to CHUNK bus words:
+//   1. BLIT: read the source words (one more than the chunk, for alignment);
+//   2. if the raster op or the plane mask needs it: read the destination;
+//   3. compute the chunk into WBUF, one word a clock;
+//   4. write it as one run, with byte enables for the covered pixels.
+// A command is finished before the next one starts, and a chunk before the
+// next one, so read-after-write between them is always in order.
+//
+// The pixel arithmetic (gx-spec 3.9): for plane p the ROP nibble is chosen by
+// (FCOLOR[p], BCOLOR[p]), and a plane the plane mask protects uses 1010 (the
+// destination).  That folds into four minterm masks, A_sd = the result for
+// source s and destination d, so a pixel is
+//   (s & d & A11) | (s & ~d & A10) | (~s & d & A01) | (~s & ~d & A00)
+// with s the source byte, or a 1-bit source expanded to 8 planes.
+//
+// Framebuffer layout (doc/interface.md): pixel (x, y) is byte
+// y * pitch + x of the VRAM, byte lane i of a bus word is address + i.
+// Pitches are multiples of 16, so every row starts on a bus word.
+
+module gxe_engine #(
+    parameter int MEM_DW     = 64,
+    parameter int VRAM_LOG2  = 20,     // 1, 2 or 4 MiB
+    parameter int CHUNK      = 32,     // bus words per chunk
+    parameter int LEN_W      = $clog2(CHUNK + 2),
+    parameter bit HAS_POLY   = 1'b0    // general quads (M6); rectangles otherwise
+) (
+    input  logic                       clk_i,
+    input  logic                       rst_i,
+
+    input  logic                       cmd_valid_i,
+    input  gxe_pkg::cmd_t              cmd_i,
+    output logic                       cmd_pop_o,
+    input  gxe_pkg::attr_t             attr_i,
+    output logic                       attr_pop_o,
+    output logic                       busy_o,
+    output logic                       fontr_valid_o,
+    output logic [31:0]                fontr_data_o,
+
+    // memory port: runs of consecutive words, word index in the VRAM
+    output logic                       mem_cmd_valid_o,
+    input  logic                       mem_cmd_ready_i,
+    output logic                       mem_cmd_we_o,
+    output logic [VRAM_LOG2-$clog2(MEM_DW/8)-1:0] mem_cmd_word_o,
+    output logic [LEN_W-1:0]           mem_cmd_len_o,
+    input  logic                       mem_rd_valid_i,
+    input  logic [MEM_DW-1:0]          mem_rd_data_i,
+    input  logic                       mem_rd_done_i,
+    input  logic                       mem_wr_done_i,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [LEN_W-1:0]           mem_wr_idx_i,    // < CHUNK
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic [MEM_DW-1:0]          mem_wr_data_o,
+    output logic [MEM_DW/8-1:0]        mem_wr_sel_o
+);
+
+  localparam int B   = MEM_DW / 8;          // pixels per bus word
+  localparam int LG  = $clog2(B);
+  localparam int WW  = VRAM_LOG2 - LG;      // word index width
+  localparam int VA  = VRAM_LOG2;           // byte address width
+  localparam int CW  = $clog2(CHUNK + 1);   // chunk index width
+  localparam int SBD = CHUNK + 1;           // SBUF depth
+
+  // Lines of VRAM at each pitch: the screen the engine may draw in.
+  localparam int LINES0 = (1 << VRAM_LOG2) / 1024;
+  localparam int LINES1 = (1 << VRAM_LOG2) / 1152;
+  localparam int LINES2 = (1 << VRAM_LOG2) / 1280;
+  localparam int LINES3 = (1 << VRAM_LOG2) / 1600;
+
+  typedef enum logic [4:0] {
+    S_IDLE, S_ATTR, S_SET1, S_SET2, S_SET3,
+    S_ROW, S_ROW2, S_CHUNK,
+    S_SRC_ISS, S_SRC_WAIT, S_DST_ISS, S_DST_WAIT,
+    S_COMP, S_WR_ISS, S_WR_WAIT, S_NEXT,
+    S_FR_ASM, S_FR_OUT
+  } state_e;
+
+  state_e st_q;
+
+  // ---- attributes, as loaded, and what follows from them ----------------------
+  gxe_pkg::attr_t a_q;
+  // Icarus cannot take a variable part-select of a struct member
+  wire [31:0]  a_rop  = a_q.rasterop;
+  wire [7:0]   a_fc   = a_q.fcolor;
+  wire [7:0]   a_bc   = a_q.bcolor;
+  wire [255:0] a_patt = a_q.pattern;
+  logic [7:0]   a00_q, a01_q, a10_q, a11_q;   // minterm masks
+  logic [31:0]  pixmask_q;
+  logic [1:0]   patt_q;
+  logic         nonoverlap_q, mode8_q;
+  logic signed [15:0] width_q, lines_q;   // from a_q.res, combinational
+  logic signed [15:0] cx0_q, cy0_q, cx1_q, cy1_q;   // clip window inside the screen
+
+  always_comb begin
+    case (a_q.res)
+      2'd0:    begin width_q = 16'sd1024; lines_q = 16'(LINES0); end
+      2'd1:    begin width_q = 16'sd1152; lines_q = 16'(LINES1); end
+      2'd2:    begin width_q = 16'sd1280; lines_q = 16'(LINES2); end
+      default: begin width_q = 16'sd1600; lines_q = 16'(LINES3); end
+    endcase
+  end
+
+  always_ff @(posedge clk_i) begin
+    logic [7:0] pm;
+    logic [3:0] r;
+    case (a_q.rasterop[gxe_pkg::ROP_PLANE +: 2])
+      gxe_pkg::SEL_ZEROES: pm = 8'h00;
+      gxe_pkg::SEL_MASK:   pm = a_q.planemask;
+      default:             pm = 8'hff;
+    endcase
+    for (int p = 0; p < 8; p++) begin
+      r = pm[p] ? a_rop[4*{a_fc[p], a_bc[p]} +: 4] : 4'b1010;
+      a00_q[p] <= r[0];
+      a01_q[p] <= r[1];
+      a10_q[p] <= r[2];
+      a11_q[p] <= r[3];
+    end
+    case (a_q.rasterop[gxe_pkg::ROP_PIXEL +: 2])
+      gxe_pkg::SEL_ZEROES: pixmask_q <= '0;
+      gxe_pkg::SEL_MASK:   pixmask_q <= a_q.pixelmask;
+      default:             pixmask_q <= '1;
+    endcase
+    patt_q       <= a_q.rasterop[gxe_pkg::ROP_PATT +: 2];
+    nonoverlap_q <= a_q.rasterop[gxe_pkg::ROP_POLYG +: 2] == gxe_pkg::POLYG_NONOVERLAP;
+    mode8_q      <= a_q.data_mode == gxe_pkg::DATA_COLOR8;
+    cx0_q <= $signed(a_q.clipminx) < 0 ? 16'sd0 : $signed(a_q.clipminx);
+    cy0_q <= $signed(a_q.clipminy) < 0 ? 16'sd0 : $signed(a_q.clipminy);
+    cx1_q <= $signed(a_q.clipmaxx) > width_q - 16'sd1 ? width_q - 16'sd1 : $signed(a_q.clipmaxx);
+    cy1_q <= $signed(a_q.clipmaxy) > lines_q - 16'sd1 ? lines_q - 16'sd1 : $signed(a_q.clipmaxy);
+  end
+
+  // ---- the command ------------------------------------------------------------
+  logic [1:0]  kind_q;
+  logic signed [15:0] vx_q [4];
+  // (same for the command)
+  wire [63:0] cmd_x = cmd_i.x;
+  wire [63:0] cmd_y = cmd_i.y;
+  logic signed [15:0] vy_q [4];
+  logic [31:0] data_q;
+
+  // Does the result depend on the destination, for the sources this command has?
+  wire dep_s0 = (a01_q ^ a00_q) != 8'h00;
+  wire dep_s1 = (a11_q ^ a10_q) != 8'h00;
+  logic need_d;
+  always_comb begin
+    if (kind_q == gxe_pkg::CMD_DRAW && patt_q == gxe_pkg::SEL_ZEROES)      need_d = dep_s0;
+    else if (kind_q == gxe_pkg::CMD_DRAW && patt_q != gxe_pkg::SEL_MASK)   need_d = dep_s1;
+    else                                                                   need_d = dep_s0 || dep_s1;
+  end
+  // Nothing can change: no plane or no pixel writable, or buffer 0 disabled.
+  wire noop = !a_q.bwrite0 || pixmask_q == '0 ||
+              (a00_q == 8'h00 && a01_q == 8'hff && a10_q == 8'h00 && a11_q == 8'hff);
+
+  // ---- spans -------------------------------------------------------------------
+  logic signed [15:0] sxl_q, sxr_q;            // span, clipped
+  logic signed [15:0] y_q, yend_q;             // current row, last row
+  logic        back_q;                         // BLIT: bottom-up, right to left
+  logic [VA-1:0] delta_q;                      // BLIT: source - destination, bytes
+  logic [VA-1:0] row_base_q;
+  logic [WW-1:0] wf_q, wl_q;                   // the span's first and last words
+  logic [WW-1:0] cur_q;                        // next chunk's first (or last) word
+  logic [WW-1:0] cs_q;                         // this chunk's first word
+  logic [CW-1:0] nc_q;                         // this chunk's words
+  logic [15:0]   prow_q;                       // pattern row
+  logic          dbuf_zero_q;                  // FONT read off screen: answer 0
+
+  function automatic logic signed [15:0] smax(input logic signed [15:0] a, input logic signed [15:0] b);
+    smax = a > b ? a : b;
+  endfunction
+  function automatic logic signed [15:0] smin(input logic signed [15:0] a, input logic signed [15:0] b);
+    smin = a < b ? a : b;
+  endfunction
+
+  // y * pitch, for the four pitches (shift-add, VRAM-wrapped)
+  function automatic logic [VA-1:0] times_pitch(input logic [VA-1:0] v, input logic [1:0] res);
+    logic [VA-1:0] t;
+    t = v << 10;
+    case (res)
+      2'd1:    t = t + (v << 7);
+      2'd2:    t = t + (v << 8);
+      2'd3:    t = t + (v << 9) + (v << 6);
+      default: t = t;
+    endcase
+    times_pitch = t;
+  endfunction
+
+  // ---- buffers -------------------------------------------------------------------
+  logic [MEM_DW-1:0]   sbuf [SBD];
+  logic [MEM_DW-1:0]   dbuf [CHUNK];
+  logic [MEM_DW-1:0]   wbuf [CHUNK];
+  logic [B-1:0]        wsel [CHUNK];
+  logic [CW-1:0]       rbeat_q;
+  logic                rd_to_s_q;
+  logic [CW-1:0]       k_q;
+
+  always_ff @(posedge clk_i) begin
+    if (mem_rd_valid_i && rd_to_s_q)  sbuf[rbeat_q] <= mem_rd_data_i;
+  end
+  always_ff @(posedge clk_i) begin
+    if (mem_rd_valid_i && !rd_to_s_q) dbuf[rbeat_q[$clog2(CHUNK)-1:0]] <= mem_rd_data_i;
+  end
+
+  assign mem_wr_data_o = wbuf[mem_wr_idx_i[$clog2(CHUNK)-1:0]];
+  assign mem_wr_sel_o  = wsel[mem_wr_idx_i[$clog2(CHUNK)-1:0]];
+
+  // ---- one word of the chunk: word k_q -------------------------------------------
+  logic [MEM_DW-1:0] c_res;
+  logic [B-1:0]      c_sel;
+  always_comb begin
+    logic [WW-1:0]  w;
+    logic [4:0]     wx;        // the word's x, mod 32: all the lanes need
+    logic [B-1:0]   covered, pmv;
+    logic [31:0]    pm_rot, f_rot;
+    logic [15:0]    p_rot;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [2*MEM_DW-1:0] win;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [MEM_DW-1:0]   srcw, d;
+    logic [7:0]     s, dd;
+    logic [LG-1:0]  sh;
+    w  = cs_q + WW'(k_q);
+    wx = 5'((w - row_base_q[VA-1:LG]) << LG);
+    // pixels of the span
+    for (int j = 0; j < B; j++) begin
+      covered[j] = 1'b1;
+      if (w == wf_q && LG'(j) < sxl_q[LG-1:0]) covered[j] = 1'b0;
+      if (w == wl_q && LG'(j) > sxr_q[LG-1:0]) covered[j] = 1'b0;
+    end
+    // pixel mask: bit 31 is x mod 32 = 0
+    pm_rot = (pixmask_q << wx[4:0]) | (pixmask_q >> (6'd32 - {1'b0, wx[4:0]}));
+    for (int j = 0; j < B; j++) pmv[j] = pm_rot[31 - (j % 32)];
+    // sources
+    p_rot = (prow_q << (wx[3:0] + a_q.alignx)) | (prow_q >> (5'd16 - {1'b0, wx[3:0] + a_q.alignx}));
+    if (mode8_q)
+      f_rot = (data_q << {wx[1:0] - vx_q[0][1:0], 3'b000}) |
+              (data_q >> (6'd32 - {1'b0, wx[1:0] - vx_q[0][1:0], 3'b000}));
+    else
+      f_rot = (data_q << (wx[4:0] - vx_q[0][4:0])) |
+              (data_q >> (6'd32 - {1'b0, wx[4:0] - vx_q[0][4:0]}));
+    sh   = delta_q[LG-1:0];
+    win  = {sbuf[CW'(k_q) + CW'(1)], sbuf[k_q]} >> {sh, 3'b000};
+    srcw = win[MEM_DW-1:0];
+    d    = need_d ? dbuf[k_q[$clog2(CHUNK)-1:0]] : '0;
+    for (int j = 0; j < B; j++) begin
+      case (kind_q)
+        gxe_pkg::CMD_DRAW: begin
+          case (patt_q)
+            gxe_pkg::SEL_ZEROES: s = 8'h00;
+            gxe_pkg::SEL_MASK:   s = {8{p_rot[15 - (j % 16)]}};
+            default:             s = 8'hff;
+          endcase
+        end
+        gxe_pkg::CMD_BLIT: s = srcw[8*j +: 8];
+        default: begin   // FONT
+          if (mode8_q) s = f_rot[31 - 8*(j % 4) -: 8];
+          else         s = {8{f_rot[31 - (j % 32)]}};
+        end
+      endcase
+      dd = d[8*j +: 8];
+      c_res[8*j +: 8] = (s & dd & a11_q) | (s & ~dd & a10_q) | (~s & dd & a01_q) | (~s & ~dd & a00_q);
+    end
+    c_sel = covered & pmv;
+  end
+
+  always_ff @(posedge clk_i) begin
+    if (st_q == S_COMP) begin
+      wbuf[k_q[$clog2(CHUNK)-1:0]] <= c_res;
+      wsel[k_q[$clog2(CHUNK)-1:0]] <= c_sel;
+    end
+  end
+
+  // ---- FONT read: four pixels from X0 on row Y0 -----------------------------------
+  logic [31:0] fr_data;
+  always_comb begin
+    logic signed [15:0] x;
+    logic [WW-1:0] w;
+    logic [MEM_DW-1:0] word;
+    fr_data = '0;
+    for (int i = 0; i < 4; i++) begin
+      x = vx_q[0] + 16'(i);
+      w = WW'((row_base_q + VA'(x)) >> LG);
+      word = (w == wf_q) ? dbuf[0] : dbuf[1];
+      if (x >= 0 && x < width_q && vy_q[0] >= 0 && vy_q[0] < lines_q)
+        fr_data[31 - 8*i -: 8] = word[8*x[LG-1:0] +: 8];
+    end
+  end
+
+  // ---- control ----------------------------------------------------------------
+  always_ff @(posedge clk_i) begin
+    logic signed [15:0] xmin, xmax, ymin, ymax, ddx, ddy, t0, t1, t2, t3;
+    logic [VA-1:0] a;
+    logic [3:0] prow4;
+    cmd_pop_o       <= 1'b0;
+    attr_pop_o      <= 1'b0;
+    fontr_valid_o   <= 1'b0;
+
+    if (mem_rd_valid_i) rbeat_q <= rbeat_q + CW'(1);
+
+    case (st_q)
+      S_IDLE: begin
+        if (cmd_valid_i && !cmd_pop_o) begin
+          cmd_pop_o <= 1'b1;
+          kind_q    <= cmd_i.kind;
+          for (int n = 0; n < 4; n++) begin
+            vx_q[n] <= $signed(cmd_x[16*n +: 16]);
+            vy_q[n] <= $signed(cmd_y[16*n +: 16]);
+          end
+          data_q    <= cmd_i.data;
+          if (cmd_i.new_attr) begin
+            a_q        <= attr_i;
+            attr_pop_o <= 1'b1;
+          end
+          st_q <= S_ATTR;
+        end
+      end
+
+      S_ATTR: st_q <= S_SET1;     // derived attributes settle
+
+      S_SET1: begin
+        back_q  <= 1'b0;
+        delta_q <= '0;
+        case (kind_q)
+          gxe_pkg::CMD_DRAW: begin
+            // An axis-aligned rectangle (or line, or point): OVERLAP covers it
+            // inclusively, NONOVERLAP leaves out the right column and bottom row
+            // (gx-spec 3.5).
+            xmin = smin(smin(vx_q[0], vx_q[1]), smin(vx_q[2], vx_q[3]));
+            xmax = smax(smax(vx_q[0], vx_q[1]), smax(vx_q[2], vx_q[3]));
+            ymin = smin(smin(vy_q[0], vy_q[1]), smin(vy_q[2], vy_q[3]));
+            ymax = smax(smax(vy_q[0], vy_q[1]), smax(vy_q[2], vy_q[3]));
+            if (nonoverlap_q) begin
+              xmax = xmax - 16'sd1;
+              ymax = ymax - 16'sd1;
+            end
+            sxl_q  <= smax(xmin, cx0_q);
+            sxr_q  <= smin(xmax, cx1_q);
+            y_q    <= smax(ymin, cy0_q);
+            yend_q <= smin(ymax, cy1_q);
+            st_q   <= S_SET3;
+          end
+          gxe_pkg::CMD_BLIT: begin
+            // Destination clipped to the clip window and to where the source is
+            // on screen; source = destination + (ddx, ddy).
+            ddx = vx_q[0] - vx_q[2];
+            ddy = vy_q[0] - vy_q[2];
+            t0 = smax(smax(cx0_q, vx_q[2]), -ddx);
+            t1 = smin(smin(cx1_q, vx_q[3]), width_q - 16'sd1 - ddx);
+            t2 = smax(smax(cy0_q, vy_q[2]), -ddy);
+            t3 = smin(smin(cy1_q, vy_q[3]), lines_q - 16'sd1 - ddy);
+            sxl_q  <= t0;
+            sxr_q  <= t1;
+            y_q    <= t2;
+            yend_q <= t3;
+            a = times_pitch(VA'(ddy), a_q.res) + VA'(ddx);
+            delta_q <= a;
+            back_q  <= ddy < 0 || (ddy == 0 && ddx < 0);
+            st_q    <= S_SET2;
+          end
+          gxe_pkg::CMD_FONTW: begin
+            sxl_q  <= smax(vx_q[0], cx0_q);
+            sxr_q  <= smin(vx_q[1], cx1_q);
+            y_q    <= vy_q[0];
+            yend_q <= (vy_q[0] < cy0_q || vy_q[0] > cy1_q) ? vy_q[0] - 16'sd1 : vy_q[0];
+            st_q   <= S_SET3;
+          end
+          default: begin   // FONTR
+            sxl_q  <= smax(vx_q[0], 16'sd0);
+            sxr_q  <= smin(vx_q[0] + 16'sd3, width_q - 16'sd1);
+            y_q    <= vy_q[0];
+            yend_q <= (vy_q[0] < 0 || vy_q[0] >= lines_q) ? vy_q[0] - 16'sd1 : vy_q[0];
+            st_q   <= S_SET3;
+          end
+        endcase
+      end
+
+      S_SET2: begin
+        // BLIT going backwards starts at the bottom row
+        if (back_q) begin
+          y_q    <= yend_q;
+          yend_q <= y_q;
+        end
+        st_q <= S_SET3;
+      end
+
+      S_SET3: begin
+        // Anything to do?
+        if (sxl_q > sxr_q || (back_q ? y_q < yend_q : y_q > yend_q) ||
+            (kind_q != gxe_pkg::CMD_FONTR && noop)) begin
+          if (kind_q == gxe_pkg::CMD_FONTR) begin
+            st_q <= S_FR_OUT;
+            dbuf_zero_q <= 1'b1;
+          end else begin
+            st_q <= S_IDLE;
+          end
+        end else begin
+          dbuf_zero_q <= 1'b0;
+          st_q <= S_ROW;
+        end
+      end
+
+      S_ROW: begin
+        // Pattern row (y + ALIGNY) mod 16: the hardware adds (gx-spec 3.9,
+        // conflict #3).  PATTERNn holds row 2n in 31:16, row 2n+1 in 15:0.
+        prow4 = y_q[3:0] + a_q.aligny;
+        row_base_q <= times_pitch(VA'(y_q), a_q.res);
+        prow_q <= a_patt[32*prow4[3:1] + (prow4[0] ? 0 : 16) +: 16];
+        st_q <= S_ROW2;
+      end
+
+      S_ROW2: begin
+        wf_q  <= WW'((row_base_q + VA'(sxl_q)) >> LG);
+        wl_q  <= WW'((row_base_q + VA'(sxr_q)) >> LG);
+        cur_q <= back_q ? WW'((row_base_q + VA'(sxr_q)) >> LG) : WW'((row_base_q + VA'(sxl_q)) >> LG);
+        st_q  <= S_CHUNK;
+      end
+
+      S_CHUNK: begin
+        // Chunk [cs, cs + nc) ending (backwards) or starting (forwards) at cur.
+        if (back_q) begin
+          if (cur_q - wf_q >= WW'(CHUNK)) begin
+            cs_q <= cur_q - WW'(CHUNK - 1);
+            nc_q <= CW'(CHUNK);
+          end else begin
+            cs_q <= wf_q;
+            nc_q <= CW'(cur_q - wf_q) + CW'(1);
+          end
+        end else begin
+          if (wl_q - cur_q >= WW'(CHUNK)) begin
+            nc_q <= CW'(CHUNK);
+          end else begin
+            nc_q <= CW'(wl_q - cur_q) + CW'(1);
+          end
+          cs_q <= cur_q;
+        end
+        k_q <= '0;
+        if (kind_q == gxe_pkg::CMD_BLIT)       st_q <= S_SRC_ISS;
+        else if (kind_q == gxe_pkg::CMD_FONTR) st_q <= S_DST_ISS;
+        else if (need_d)                       st_q <= S_DST_ISS;
+        else                                   st_q <= S_COMP;
+      end
+
+      S_SRC_ISS: begin
+        rbeat_q   <= '0;
+        rd_to_s_q <= 1'b1;
+        if (mem_cmd_ready_i) st_q <= S_SRC_WAIT;
+      end
+      S_SRC_WAIT: if (mem_rd_done_i) st_q <= need_d ? S_DST_ISS : S_COMP;
+
+      S_DST_ISS: begin
+        rbeat_q   <= '0;
+        rd_to_s_q <= 1'b0;
+        if (mem_cmd_ready_i) st_q <= S_DST_WAIT;
+      end
+      S_DST_WAIT: if (mem_rd_done_i) st_q <= kind_q == gxe_pkg::CMD_FONTR ? S_FR_ASM : S_COMP;
+
+      S_COMP: begin
+        k_q <= k_q + CW'(1);
+        if (k_q == nc_q - CW'(1)) st_q <= S_WR_ISS;
+      end
+
+      S_WR_ISS: if (mem_cmd_ready_i) st_q <= S_WR_WAIT;
+      S_WR_WAIT: if (mem_wr_done_i) st_q <= S_NEXT;
+
+      S_NEXT: begin
+        // next chunk of the span, or the next row
+        if (back_q ? cs_q != wf_q : cs_q + WW'(nc_q) - WW'(1) != wl_q) begin
+          cur_q <= back_q ? cs_q - WW'(1) : cs_q + WW'(nc_q);
+          st_q  <= S_CHUNK;
+        end else if (y_q != yend_q) begin
+          y_q  <= back_q ? y_q - 16'sd1 : y_q + 16'sd1;
+          st_q <= S_ROW;
+        end else begin
+          st_q <= S_IDLE;
+        end
+      end
+
+      S_FR_ASM: st_q <= S_FR_OUT;
+
+      S_FR_OUT: begin
+        fontr_valid_o <= 1'b1;
+        fontr_data_o  <= dbuf_zero_q ? 32'h0 : fr_data;
+        st_q <= S_IDLE;
+      end
+
+      default: st_q <= S_IDLE;
+    endcase
+
+    if (rst_i) begin
+      st_q <= S_IDLE;
+      cmd_pop_o <= 1'b0;
+      attr_pop_o <= 1'b0;
+      fontr_valid_o <= 1'b0;
+      fontr_data_o <= '0;
+      rbeat_q <= '0;
+      rd_to_s_q <= 1'b0;
+      a_q <= '0;
+      dbuf_zero_q <= 1'b0;
+    end
+  end
+
+  // ---- memory port requests ------------------------------------------------------
+  always_comb begin
+    mem_cmd_valid_o = 1'b0;
+    mem_cmd_we_o    = 1'b0;
+    mem_cmd_word_o  = cs_q;
+    mem_cmd_len_o   = LEN_W'(nc_q);
+    case (st_q)
+      S_SRC_ISS: begin
+        mem_cmd_valid_o = 1'b1;
+        mem_cmd_word_o  = WW'(((VA'(cs_q) << LG) + delta_q) >> LG);
+        mem_cmd_len_o   = LEN_W'(nc_q) + LEN_W'(1);
+      end
+      S_DST_ISS: mem_cmd_valid_o = 1'b1;
+      S_WR_ISS: begin
+        mem_cmd_valid_o = 1'b1;
+        mem_cmd_we_o    = 1'b1;
+      end
+      default: ;
+    endcase
+  end
+
+  assign busy_o = st_q != S_IDLE || cmd_pop_o;
+
+  // ---- unused ------------------------------------------------------------------------
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire unused = HAS_POLY;
+  /* verilator lint_on UNUSEDSIGNAL */
+
+endmodule

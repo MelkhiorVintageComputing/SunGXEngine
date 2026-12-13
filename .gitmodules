@@ -1,0 +1,6 @@
+[submodule "Inputs/doc/SunGX_Analysis"]
+	path = Inputs/doc/SunGX_Analysis
+	url = git@github.com:MelkhiorVintageComputing/SunGX_Analysis.git
+[submodule "Inputs/ref/qemu-sun3"]
+	path = Inputs/ref/qemu-sun3
+	url = git@github.com:MelkhiorVintageComputing/qemu-sun3.git

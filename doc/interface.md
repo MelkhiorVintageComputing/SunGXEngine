@@ -1,0 +1,118 @@
+# SunGXEngine: interface contract
+
+This is the contract between the engine and the downstream projects
+(Sun-3_FPGA, SBusFPGA). `doc/PLAN.md` holds the plan. The register semantics
+are those of `Inputs/doc/SunGX_Analysis` (gx-spec), plus the choices listed
+in §5, where the spec leaves room or the engine differs on purpose.
+
+## 1. Top level: `gxe_top`
+
+### 1.1 Parameters
+
+| Parameter | Default | Values | Meaning |
+|---|---|---|---|
+| `MEM_DW` | 64 | 64, 128 | framebuffer master data width |
+| `VRAM_LOG2` | 20 | 20, 21, 22 | VRAM size, 1 / 2 / 4 MiB |
+| `CHUNK` | 32 | 8 to 32 | longest burst the engine asks for, in bus words |
+| `CQ_DEPTH`, `AQ_DEPTH` | 16, 16 | powers of two | command queue, attribute-set queue |
+| `HAS_SYS_REGS` | 1 | 0, 1 | include DAC, FHC and THC behind `wbs_sys` |
+| `HAS_TEC` | 1 | 0, 1 | store the TEC registers (context switches read them back) |
+| `HAS_POLY` | 0 | 0 | must stay 0 until M6 adds the rasteriser: with 0, quads that are not axis-aligned report DRAW_SOFTWARE |
+| `FBID`, `FBC_REV`, `THC_REV` | `0x60`, 1, 1 | | identity seen by software (FHC.CONFIG, HCMISC.REV). 1/1 matches QEMU's cg6 |
+| `BT467` | 0 | 0, 1 | DAC answers Bt467 ID reads |
+| `UNIT_CLKS` | 17 | ≥ 1 | clocks per THC timing unit: one unit is 4 pixels at 1152×900, 66 Hz (pixel clock 92.94 MHz, so 17 clocks at 100 MHz is close enough for vblank pacing) |
+
+### 1.2 Ports
+
+All synchronous to `clk_i`. `rst_i` is synchronous and active high.
+
+| Group | Signals | Notes |
+|---|---|---|
+| `wbs_fbc_*` | 32-bit Wishbone B4 classic slave; `adr[10:0]` word address | FBC at card `0x700000` (words 0-1023), TEC at `0x701000` (words 1024-2047) |
+| `wbs_sys_*` | 32-bit Wishbone B4 classic slave; `adr[18:0]` word address | card `0x200000`-`0x3FFFFF`: DAC `0x200000`, FHC `0x300000`, THC `0x301000` |
+| `wbm_*` | Wishbone B4 classic master, `MEM_DW` data bits, `adr` in bus words | CTI incrementing bursts (`010`, last beat `111`); BTE always linear |
+| `fb_base_i` | 32 bits, byte address | where VRAM offset 0 is on the master bus; must be a multiple of `MEM_DW/8` (the low bits are ignored) |
+| `ext_config_i`, `ext_vblank_i` | | used only with `HAS_SYS_REGS = 0`: FHC.CONFIG as the integrator's FHC holds it (RES picks the pitch), and a one-clock pulse per vertical blank (sets MISC.VBLANK_OCCURRED) |
+| `irq_o` | | HCMISC.INT & HCMISC.INTEN; level, cleared by writing INT = 1 |
+| `busy_o` | | something is queued or being drawn |
+| `vblank_o`, `vsync_o` | | one-clock pulse at the start of vertical blank; vertical sync level |
+| `vid_*` | `we`, `sel[1:0]`, `idx[7:0]`, `data[31:0]` | video state events for a scan-out: `sel` 0 palette entry `idx` (`data` = `{8'h00, R, G, B}`), 1 overlay colour (`idx` 0-3, same format), 2 cursor plane A row, 3 cursor plane B row (`idx` 0-31, `data` = the row) |
+| `dac_ctrl_o` | `{test, command, blink mask, read mask}`: Bt458 control registers 7 to 4 | |
+| `cursor_xy_o`, `hcmisc_o`, `timing_o` | THC cursor position, HCMISC, and `{HCREFRESH, HCVD, HCVS, HCHD, HCHSDVS, HCHS}` at 32 bits each (HCHS in bits 31:0) | |
+
+With `HAS_SYS_REGS = 0`, `wbs_sys` acknowledges everything, reads return 0,
+and the video outputs are held at 0.
+
+There is no scan-out (D1). A downstream project reads VRAM itself and builds
+its picture from `vid_*`, `dac_ctrl_o`, `cursor_xy_o` and `hcmisc_o`.
+
+## 2. Byte and bit order
+
+- **Registers:** `DAT` bit 31 is register bit 31. Writes take effect only
+  with `SEL = 1111`; any other SEL is acknowledged and ignored (gx-spec 2.3:
+  the GX has no byte writes to its registers). The DAC is the exception: it
+  takes byte writes on `SEL[3]`, data in bits 31:24, and reads return the
+  byte in bits 31:24.
+- **Framebuffer:** one byte per pixel. Pixel (x, y) is at
+  `fb_base_i + y·pitch + x`, with pitch 1024, 1152, 1280 or 1600
+  (FHC.CONFIG.RES). On the master bus, byte lane *i* (`DAT[8i+7:8i]`) is
+  address + *i*. The number of lines is `2^VRAM_LOG2 / pitch`.
+- **FONT data:** COLOR1 bit 31 is pixel X0. COLOR8 bits 31:24 are pixel X0.
+
+## 3. Bus behaviour
+
+Nothing holds the bus while drawing, except where the answer must wait:
+
+| Access | Latency |
+|---|---|
+| any write except FONT | acknowledged on the next clock |
+| FONT write | the next clock, or once there is room in the command queue |
+| STATUS, DRAWSTATUS, BLITSTATUS | 3 clocks after the last write (the classifier settles). A refused issue (queue full) comes back at once with FULL and the exception bit; drivers already retry it (gx-spec 10.1) |
+| FONT read, COLOR8 | waits for everything queued ahead of it, then for the memory read |
+| other reads | the next clock |
+
+Writes to attribute registers while commands are queued are safe. Every
+command carries a snapshot of the attributes it was issued with, so a driver
+that changes FCOLOR right after DRAWSTATUS still gets the colour it asked for.
+
+## 4. Memory port
+
+The master moves runs of up to `CHUNK` (+1 for BLIT sources) consecutive
+words as one burst. It never issues a burst that crosses the end of VRAM:
+such a run is split into two. The destination is read only when the result
+depends on it: a ROP that uses the destination, or a PLANEMASK that keeps
+some planes. PIXELMASK and the ends of a span become byte selects, not
+reads. A span whose PIXELMASK is all zeroes, or with BWRITE0 disabled,
+moves nothing. An `ERR` ends the beat like `ACK`.
+
+## 5. Behaviour choices
+
+Where the spec leaves room, the engine follows QEMU's cg6 (the co-simulation
+reference) unless that would break software. All the choices below are
+checked by `tb/cpp/ref_gx.cpp`, which is written from the spec.
+
+1. **Reset values** are QEMU's: MISC = EXCLUDE / COLOR8 / RENDER / BWRITE0
+   ENABLE; RASTEROP = PLANE, PIXEL, PATT ONES, OVERLAP; FHC.CONFIG =
+   `FBID, REV, RES 1152`; HCMISC.REV = `THC_REV`; CURSOR_XY = `0xffe0ffe0`.
+2. **Drawing is clipped to the screen** (pitch × lines) as well as to the clip
+   window. Nothing is ever written outside VRAM.
+3. **TEC summary bits** in STATUS: TEC_INTERSECT if FBC.CLIPCHECK ≠ 0,
+   otherwise TEC_VISIBLE. TEC_INTERSECT makes DRAWSTATUS an exception, so
+   software draws it.
+4. **BLIT** is hardware if the destination is hidden, if INCLUDE is set and the
+   source is hidden, or if: coordinates are in range, no unimplemented mode
+   is set, INCLUDE is not set with an intersecting source, and source and
+   destination are the same size. Any overlap direction is correct.
+5. **DRAW** is hardware when the quad is hidden, or when its coordinates are
+   in range, no scan line crosses more than two edges, and no unimplemented
+   mode is set. With `HAS_POLY = 0`, the quad must also be axis-aligned.
+6. **Not implemented, reported as exceptions:** HRMONO data (STATUS.HRMONO)
+   and the LINEAR raster (RASTEROP.RAST): DRAW_SOFTWARE and BLIT_SOFTWARE.
+   FONT writes in those modes are dropped (X0/X1/Y0 still advance).
+7. **ACC_OVERFLOW** is never set by the engine; it is only stored.
+8. **Z ports** of the indexed vertex interface clear the CLIPCHECK Z bits of
+   the vertices they load, and store nothing.
+9. **FONT read** outside COLOR8 returns 0 and does not auto-increment.
+10. **HCMISC.VSYNC_ / SYNC_** read low during vertical sync, as the real pins.
+11. **BWRITE1, BREAD, BDISP** are stored and read back; with a single buffer they
+    have no effect (double buffering is M10).

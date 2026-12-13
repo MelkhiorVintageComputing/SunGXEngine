@@ -1,0 +1,73 @@
+# CLAUDE.md
+
+Guidance for Claude Code in this repository.
+
+## What this is
+
+A synthesizable SystemVerilog engine that software sees as the **Sun GX
+(cg6)** accelerator. It has a 32-bit Wishbone B4 classic slave for FBC/TEC,
+an optional one for DAC/FHC/THC (`HAS_SYS_REGS`), and a 64/128-bit Wishbone
+master to VRAM (LiteDRAM later). It targets Sun-3_FPGA (XC7A100T, the whole
+Sun-3) and SBusFPGA (XC7A35T) at 100 MHz, so ≥110 MHz out of context on
+Artix-7 -1. The goal is full software compatibility, not silicon
+equivalence. The engine does not hold the bus unless an answer must wait.
+
+`doc/PLAN.md` holds the plan and milestones. `doc/interface.md` is the
+contract. `doc/errata.md` lists the disagreements.
+
+## Where answers come from
+
+- **gx-spec** (`Inputs/doc/SunGX_Analysis`) is the authority on registers and
+  semantics; `generated/gx-registers.json` and `generated/gx_regs.h` are its
+  machine-readable form. The testbench takes offsets from `gx_regs.h`, the
+  RTL from `src/gxe_pkg.sv`, and `layout_` tests pin the package to the JSON.
+- **QEMU's cg6** (`Inputs/ref/qemu-sun3`) is the co-simulation reference
+  and decides behaviour where the spec leaves room. It is GPL: cross-check
+  only, never copy.
+- `Inputs/` holds submodules and is read-only: never edit them.
+- A disagreement between sources is a finding for `doc/errata.md`.
+- Sister project `~/RD5480Blitter` is the template: structure, testbench,
+  memory master, co-simulation.
+
+## Commands
+
+Source `scripts/env.sh` first: the host is shared (4 cores / 16 GiB).
+
+```sh
+make test                  # MEM_DW=64 VRAM_LOG2=20 CHUNK=32 HAS_SYS_REGS=1
+make test T=blit FLAGS=-v  # a subset, with notes
+make test MEM_DW=128 VRAM_LOG2=22 HAS_SYS_REGS=0
+make test-all              # every configuration in TEST_ALL; build/test-*.log
+make wave T=<test>         # build/waves/<test>.vcd
+make lint                  # Verilator -Wall over 16 parameter sets: must stay silent
+make lint-icarus           # Icarus parse
+make synth                 # Yosys elaboration of every module
+```
+
+## Layout
+
+- `src/gxe_pkg.sv`: offsets, fields, `cmd_t`/`attr_t`.
+- `src/gxe_fbc.sv`: FBC/TEC slave, classifier, command and attribute queues.
+- `src/gxe_sys.sv`: DAC, FHC, THC, timing.
+- `src/gxe_engine.sv`: DRAW (rectangles), BLIT and FONT, per bus word.
+- `src/gxe_wbm.sv`: Wishbone master (from RD5480).
+- `src/gxe_top.sv`.
+- `tb/sv/tb_top.sv`: wiring, plus the `layout_vals` export, in the same order as
+  `tb/cpp/tests/layout_names.inc`.
+- `tb/cpp/ref_gx.*`: the reference model, written from gx-spec. Never derive
+  it from the RTL.
+- `tb/cpp/gx_driver.*`: register access and gx-spec 10 recipes. With a mirror
+  set, every FBC/TEC access goes to the model too and reads are compared.
+- `tb/cpp/gx_check.*`: VRAM comparison.
+- Tests: `tb/cpp/tests/test_*.cpp`, prefixes `infra_ layout_ reg_ draw_ blit_ font_`.
+
+## Conventions (as RD5480)
+
+- `always_ff` / `always_comb`; synchronous active-high reset; `_i`/`_o`
+  suffixes; two-space indent; package items as `gxe_pkg::NAME`, no import.
+- Yosys: no `return`, no whole unpacked array assignments, no `$bits(type)`.
+- Icarus: no variable part-select of a struct member; copy it to a wire first.
+- SPDX header on every source file; British spelling.
+- Every milestone writes its tests first. Random tests must also check how
+  much they actually drew.
+- Commit only when asked.

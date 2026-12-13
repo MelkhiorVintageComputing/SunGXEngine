@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: CERN-OHL-S-2.0
+//
+// Reference model of the FBC and its VRAM, written from gx-spec, never from
+// the RTL or QEMU's cg6.c.  It executes commands at once (never BUSY or FULL).
+//
+// The choices the spec leaves open are the same as doc/interface.md states:
+// classification as in QEMU's cg6 (TEC summary from CLIPCHECK, BLIT size
+// check), drawing clipped to the screen, and with has_poly = false, only
+// axis-aligned quads drawn by "hardware".
+
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+namespace rtb {
+
+class RefGx {
+ public:
+  explicit RefGx(int vram_log2);
+
+  void reset();
+
+  // FBC page: off < 0x1000; TEC page: 0x1000 + off.  Reads have the side
+  // effects the hardware's have (DRAWSTATUS, BLITSTATUS, FONT).
+  void write(uint32_t off, uint32_t v);
+  uint32_t read(uint32_t off);
+
+  uint32_t status() const;   // STATUS without BUSY and FULL
+
+  // FHC.CONFIG, as the system slave (or the integrator) holds it
+  uint32_t config = 0x60100800;
+  bool has_poly = false;
+  void vblank() { vblank_occ_ = true; }
+
+  std::vector<uint8_t>& vram() { return vram_; }
+  const std::vector<uint8_t>& vram() const { return vram_; }
+  int pitch() const;
+  int lines() const { return int(vram_.size()) / pitch(); }
+
+  // How many commands were drawn (accepted, not hidden), for tests.
+  int draws = 0, blits = 0, fonts = 0;
+
+ private:
+  struct Rect { int64_t x0, y0, x1, y1; };
+  int relation(int64_t x0, int64_t y0, int64_t x1, int64_t y1) const;  // 1 vis, 2 int, 4 hid
+  bool coords_ok() const;
+  bool two_edges() const;
+  bool aligned() const;
+  bool unimpl() const;
+  uint32_t draw_class() const;
+  uint32_t blit_class() const;
+  uint32_t common() const;
+  Rect screen_clip() const;
+  void pixel(int x, int y, uint8_t src);
+  void draw();
+  void blit();
+  void font_write(uint32_t v);
+  uint32_t font_read();
+  void font_advance();
+  void indexed(uint32_t off, uint32_t v);
+  bool span(int y, bool overlap, int64_t* l, int64_t* r) const;
+
+  std::vector<uint8_t> vram_;
+  // registers
+  uint32_t blit_chk_, data_, draw_, bw0_, bw1_, bread_, bdisp_;
+  bool vblank_occ_;
+  uint32_t index_;
+  uint32_t clipcheck_;
+  bool acc_ovf_, acc_pick_;
+  int32_t x_[4], y_[4];
+  int32_t rastoffx_, rastoffy_, autoincx_, autoincy_;
+  int32_t clipminx_, clipminy_, clipmaxx_, clipmaxy_;
+  uint32_t fcolor_, bcolor_, planemask_, pixelmask_, rasterop_;
+  uint32_t alignx_, aligny_;
+  uint32_t pattern_[8];
+  uint32_t tec_mv_, tec_clip_, tec_vdc_, tec_cmd_[4];
+  uint32_t tec_data_[2][64];
+};
+
+}  // namespace rtb

@@ -1,0 +1,339 @@
+# SunGXEngine: project plan
+
+A synthesizable SystemVerilog drawing engine whose **programming model is the
+Sun GX (cg6 / cgsix)**. Software written for a real GX (boot PROMs, SunOS and
+Solaris drivers, libpixrect, SunView, OpenWindows/Xsun, the NetBSD, OpenBSD and
+Linux drivers) must run unchanged. The implementation is FPGA-oriented:
+
+- registers: 32-bit Wishbone B4 slaves, split as SBusFPGA splits the cg6
+  today: one for the drawing engine (FBC + TEC), one optional for the
+  "system" blocks (DAC, FHC + THC);
+- framebuffer: a Wishbone B4 master of 64 or 128 bits (`MEM_DW`, chosen at
+  synthesis); later a LiteDRAM native port of the same widths, selected the
+  same way.
+
+Downstream users are FPGA re-implementations of cg6 boards. Both run their
+system clock at **100 MHz**, so the standalone gate is **≥ 110 MHz on an
+Artix-7 speed grade -1**, for place-and-route margin:
+
+| Project | FPGA | Context | What it already has |
+|---|---|---|---|
+| [`Sun-3_FPGA`](https://github.com/MelkhiorVintageComputing/Sun-3_FPGA) | XC7A100T (Wukong); also an Intel MAX 10 10M50 (DECA) | a whole Sun-3/60; P4 card base `0xFF000000`, level 4; plain Vivado/Quartus build, no LiteX; memory over Wishbone to MIG DDR3 | bw2 scan-out on HDMI |
+| [`SBusFPGA`](https://github.com/MelkhiorVintageComputing/SBusFPGA) | XC7A35T | SBus peripherals only; LiteX/Migen, LiteDRAM | a cg6: `cg6_fb.py` (DAC, FHC/THC, ALT, video) and `cg6_accel.py` (FBC registers, FONT FIFO, with the drawing done in C, `blit_cg6.c`, on a VexRiscv). It already runs NetBSD's accelerated console and X11 |
+
+They provide the host bus bridge, the FCode/P4 PROM and the video output
+(§7, D1). The first integration target is to replace SBusFPGA's
+`cg6_accel` (the FBC/TEC slave and the VexRiscv), keeping its `cg6_fb`.
+
+**Compatibility, not silicon equivalence.** The goal is that all software
+works; reproducing the real chip's behaviour exactly is not. Where the
+hardware's observable behaviour is only an artefact of its implementation
+(timing, when FULL or BUSY appear, queue depths, bus stalls), the engine is
+free to do better, as long as no software can tell the difference in a way
+that breaks it. Examples: accepting writes into deep queues instead of holding the
+bus; drawing objects that the real FBC would hand back to software (DRAW_SOFTWARE),
+when they can be drawn correctly (gx-spec §3.4 explicitly allows a wider test
+window). What stays exact: register read-back, the status semantics
+software tests (EXCEPTION, HIDDEN, the accumulated bits), and pixels wherever
+the spec defines them.
+
+## 1. Sources and how they are used
+
+| Source | Role |
+|---|---|
+| `Inputs/doc/SunGX_Analysis/spec/gx-spec.md` | **Authority on semantics.** Cite its section in RTL comments (e.g. `// gx-spec §3.2`). |
+| `Inputs/doc/SunGX_Analysis/spec/gx-registers.yaml` and `generated/gx-registers.json`, `gx_regs.h` | **Authority on register layout.** The layout tests check the RTL package against the JSON. |
+| `gx-spec.md` §13 (implementer's checklist), §11 (registers written while busy) | The compatibility target, in priority order. |
+| `gx-spec.md` §14.1 (conflicts), §14.2 (open questions) | Take the resolution chosen there. A new disagreement found here goes to `doc/errata.md`, not into a silent choice. |
+| `Inputs/doc/SunGX_Analysis/Inputs/doc/*.pdf` (FBC/TEC manuals, Priem 1990, L64845, STP3010) | Primary documents, for anything the spec leaves open. |
+| `Inputs/ref/qemu-sun3` (patchset `03-cg6-p4`, `hw/display/cg6.c`) | **Cross-check and co-simulation host only.** It is GPL-2.0-or-later and was written from the same spec: do not copy code from it, and do not treat its pixels as ground truth where the spec is open (line and polygon edges, §3.5). |
+| SBusFPGA `cg6_accel.py`, `blit_cg6.c`, `cg6_fb.py` | What NetBSD's console and X11 actually exercise (the emulation's subset), and the integration point in a LiteX SoC. |
+| `~/RD5480Blitter` | Sister project with the same bus layout: reuse its testbench framework (Wish7990 kernel and Wishbone models, MIT), its LiteDRAM model and its co-simulation pattern. Its errata #17 (back-pressure on a shared bus) applies here directly (§4.4). |
+
+`Inputs/` is immutable: never edit the two submodules. Changes to QEMU live
+in this repository as patches applied on top of `qemu-sun3`'s tree (§6).
+
+## 2. What the engine is, and what it is not
+
+**In scope** (software-visible, card offsets from `gx-spec.md` §8.1). Two
+slaves: `wbs_fbc` covers the 8 KiB FBC/TEC region; `wbs_sys` (parameter
+`HAS_SYS_REGS`) covers DAC and FHC/THC. Without `wbs_sys`, the engine takes the few
+facts it needs from them as inputs (pitch from FHC RES, the vblank pulse
+for MISC.VBLANK_OCCURRED), and the integrator's existing blocks own the rest.
+
+| Block | Offset | Content |
+|---|---|---|
+| DAC | `0x200000` | Bt458 register behaviour: ADDR, palette, control (read/blink mask, command, test), overlay; R/G/B sequencing, commit on blue (§7.2). Bt467 ID as an option. |
+| FHC | `0x300000` | CONFIG: FBID, REV (parameters), RES (pitch), CPU, endianness, cache-disable bits (stored, no effect), test window, RESET; read-only alias at FBC+0. |
+| THC | `0x301000` | Timing registers, HCMISC (VIDEO, SYNCEN, INTEN, INT W1C, VSYNC/SYNC status, REV), cursor position and bitmaps. |
+| FBC | `0x700000` | The drawing engine: every register of §3. |
+| TEC | `0x701000` | Registers, including DATA00-63 through the INTERNAL0/1 views for context switching (§11). The transform pipeline is a late, optional milestone. |
+| VRAM (DFB) | `0x800000` | Direct CPU access: see decision D2 (§7). |
+
+**Out of scope:** the host bus (SBus, P4), the boot/FCode PROM (`0x000000`,
+`0x380000`), the pixel-clock synthesizer behind ALT (`0x280000`), the DHC
+(contents unknown), the VRAM chips themselves.
+
+**Variant.** The baseline is the two-chip GX, FHC REV 2 (FBC2), FBID `0x60`,
+1 MiB, 1152×900: it is what `qemu-sun3` models and what the Sun-3/60 PROM 3.0.1
+and SunOS 4.1.1 drive. FBID, REV, the THC REV, the VRAM size (1, 2 or 4 MiB)
+and the set of pitches are parameters. Single-chip (LSC, TGX) additions come
+late (M12).
+
+## 3. Architecture
+
+```
+            Wishbone B4 slave, 32-bit             Wishbone B4 master, 64/128-bit
+  host ───► gxe_regs ──► gxe_fbc_front ──► gxe_raster ──► gxe_pixel ──► gxe_mem port ──► framebuffer
+  bridge     │  DAC/FHC/THC/TEC/FBC regs   (vertex ring,   (spans:        (ROP, masks,     (gxe_wbm | gxe_litedram)
+             │  write queue, bus stall      classifier,     DRAW, BLIT,     pattern, RMW,
+             │                              issue)          FONT rows)      SEL lanes)
+             ├──► gxe_thc_timing ──► vsync, vblank, irq_o
+             └──► video state out (palette, cursor, timing) or gxe_scanout (D1)
+```
+
+Modules (prefix `gxe_`):
+
+- **`gxe_pkg`**: offsets, field positions and enums, hand-written from
+  `gx-registers.yaml`, checked by the layout tests (never `import`ed: always
+  `gxe_pkg::NAME`).
+- **`gxe_regs`**: the slave(s) and the register file. Implements the
+  access-time semantics that software depends on: MISC fields where 0 means
+  "unchanged" (§13.4), STATUS write with and without ACC_CLEAR (§3.11),
+  MISC.VBLANK W1C, HCMISC INT W1C, the DAC sequencer, the indexed vertex
+  ports (Table 3-1 ring, ABS + RASTEROFF, REL + previous vertex, INDEX
+  advance on X, and on Y for IRECT). Writes are **acknowledged at once**
+  and go into a write queue, applied in order behind the work already
+  accepted. All writes go through it, including the attribute writes that software is supposed
+  to make only when idle (§11), so ordering is always right. Reads that
+  depend on queued work wait for it to drain (§4.4).
+- **`gxe_fbc_front`**: the classifier and the issue logic. The status bits are
+  recomputed on every vertex or clip write (§3.3), so they are maintained
+  incrementally, one register stage per write, and a DRAWSTATUS/BLITSTATUS
+  read is answered once they are settled. Classification: coordinate range
+  [-2^14, 2^14-1], relation to the clip window (VISIBLE / INTERSECT /
+  HIDDEN), test window, two-active-edges check (§3.4), BLIT rules (§3.6).
+  Reading the status port with EXCEPTION = 0 pushes a command (a snapshot of
+  vertices and attributes) into a command queue. A full queue gives FULL,
+  which software retries (§10.1), and any work queued or in progress gives BUSY. So
+  software that waits for !BUSY before touching VRAM (§3.3) sees every
+  pending pixel written.
+- **`gxe_raster`**: turns a command into spans `(y, x_left, x_right)` with
+  edge masks. Rectangles are trivial; points, lines, triangles and quads use
+  two Bresenham edge walkers, sorted per scan line, clipped, with the OVERLAP
+  / NONOVERLAP rules (§3.5) and the choice of top-down or bottom-up scan
+  order. BLIT produces source/destination span pairs in a direction chosen
+  from the overlap. FONT produces one span per CPU word.
+- **`gxe_pixel`**: one span at a time, `MEM_DW`/8 pixels per bus word (16 at
+  128 bits, the original FBC's datapath width). Per-plane ROP selected by
+  (FCOLOR[p], BCOLOR[p]) with s and d (§3.9); RASTEROP PLANE/PIXEL/PATT
+  overrides; the 16×16 pattern with additive PATTALIGN (conflict #3); COLOR1
+  expansion; PIXELMASK (bit 31 = x mod 32 = 0). **Memory traffic rule:** read D
+  only when the ROP or PLANEMASK needs it. Clip edges, PIXELMASK and span ends
+  become byte enables (`SEL`). A PLANEMASK other than 0xFF forces a
+  read-modify-write, because VRAM write-per-bit has no Wishbone equivalent.
+  BLIT has a funnel shifter for unaligned source and destination.
+- **`gxe_wbm` / `gxe_litedram`**: the memory port behind a small "run of
+  consecutive words" interface, so the two are interchangeable (as in
+  RD5480 M12). Wishbone B4 classic with incrementing bursts (CTI/BTE)
+  or pipelined: decision at M2, after checking what the downstream
+  interconnects accept.
+- **`gxe_thc_timing`**: a counter from the THC registers. It produces vsync,
+  vblank, the current line (HCHSDVS.CVLINE) and the interrupt. It must run even
+  with no display attached, because PROM 3.0.1 polls HCMISC.VSYNC with no
+  timeout. Without a pixel clock it runs from `clk_i` with a divider
+  parameter.
+
+**Clocking and reset:** one clock `clk_i` for the slave and the engine,
+synchronous active-high reset, as in RD5480. A video clock exists only in the
+optional scan-out (D1), with its own CDC.
+
+**Vendor-neutral RTL:** Sun-3_FPGA also builds with Quartus for a MAX 10, so
+the RTL uses no vendor primitives. RAMs are inferred, with simple one-write-port
+patterns that both Vivado and Quartus map.
+
+## 4. Interface contract (to be written in full as `doc/interface.md` in M0)
+
+> Superseded in detail by `doc/interface.md` (written in M0): parameter
+> names there are authoritative (`VRAM_LOG2`, `CQ_DEPTH`/`AQ_DEPTH`, `HAS_POLY`),
+> and the identity defaults to FBC_REV 1 like QEMU (`doc/errata.md` #1).
+
+### 4.1 Parameters
+
+| Parameter | Values | Meaning |
+|---|---|---|
+| `MEM_DW` | 64, 128 | framebuffer bus width |
+| `MEM_PORT` | `WB`, `LITEDRAM` | framebuffer port (LiteDRAM from M9) |
+| `VRAM_SIZE_LOG2` | 20, 21, 22 | 1, 2, 4 MiB (GX, -, GX+/TurboGX+) |
+| `FBID`, `FBC_REV`, `THC_REV` | default `0x60`, 2, (as the P4 GX) | identity seen by software |
+| `HAS_SYS_REGS` | 0/1 | include `wbs_sys` (DAC, FHC, THC, timing); 0 for SBusFPGA, which keeps its `cg6_fb` |
+| `WQ_DEPTH`, `CQ_DEPTH` | sized in M8 | write queue and command queue depths (§4.4) |
+| `HAS_TEC_XFORM`, `HAS_HRMONO`, `HAS_DBLBUF`, `HAS_SCANOUT` | 0/1 | optional features; when absent, software sees the exception a real board would give, or the register merely stores |
+
+### 4.2 Byte and bit order
+
+- **Registers:** `DAT` bit 31 is register bit 31 (the MSB, as in the spec).
+  Big-endian lane mapping on the slave: `SEL[3]` is the byte at the lowest
+  card address (bits 31:24). The bridge from a big-endian host therefore
+  passes words through unchanged. DAC data is in bits 31:24 and bits 23:0
+  are ignored on writes (§7.1).
+- **Framebuffer:** byte-addressed, one byte per pixel, pixel (x, y) at
+  `fb_base_i + buffer_offset + y·pitch + x`. On the master bus, byte lane *i*
+  (`DAT[8i+7:8i]`) is address +*i*, which is the LiteDRAM and LiteX convention.
+  Every GX pitch (1024, 1152, 1280, 1600) is a multiple of 16, so every scan
+  line starts on a 128-bit word.
+- **1-bit data and COLOR8 FONT words** follow the spec's MSB-first order
+  (bit 31 = leftmost pixel, bits 31:24 = pixel X0). Converting to the little-endian
+  memory lanes happens in `gxe_pixel`. The 80386 mode (FHC LITTLE_ENDIAN)
+  is stored but treated as unsupported, since no software uses it.
+
+### 4.3 Outputs
+
+`irq_o` (vertical blank: INTEN & INT), `busy_o`, `vsync_o`/`vblank_o`, and
+the video state (palette write port, overlay colours, DAC masks and command,
+cursor bitmaps and position, VIDEO enable, timing values, displayed-buffer
+select) for a downstream scan-out. Details depend on D1.
+
+### 4.4 Bus holding policy
+
+The real GX holds the host bus on FONT and on vertex writes while busy.
+**This engine does not**, except where the answer cannot exist yet:
+
+| Access | Behaviour |
+|---|---|
+| any write (registers, FONT, indexed vertices) | acknowledged at once into the write queue. FONT words carry their X0/X1/Y0 snapshot, as SBusFPGA's FIFO does. Only if the queue is full does the slave wait for a free slot, which is bounded by one queued operation's memory time and is not expected with SBus or 68020 write rates. |
+| DRAWSTATUS / BLITSTATUS / STATUS | waits until the queue ahead has been applied and the classifier has settled: a few clocks, no memory traffic. A full command queue is reported as FULL, without waiting. |
+| FONT read (COLOR8 readback) | waits for the queue ahead, then for the memory read. This is the only access that needs the framebuffer. |
+| reads of other registers | wait only for queued writes ahead of them, so read-after-write is coherent |
+
+The queue depths are parameters, sized in M8 against SBus and 68020 write
+rates. On the integration side, RD5480's errata #17 still applies: the CPU's
+access must not be able to block the engine's own memory traffic. In SBusFPGA
+the FBC slave and the engine's memory port are separate SoC bus ports, which
+keeps them apart.
+
+## 5. Verification strategy
+
+Same layout and rules as RD5480 (`make test` must stay green, test first,
+pending tests are the to-do list):
+
+- **Verilator + C++ testbench** (`tb/`): the event kernel and Wishbone models
+  from Wish7990/RD5480, a framebuffer model with an access log used as a
+  scoreboard (fills must not read; D read only when needed), the framebuffer
+  at a non-zero `fb_base`. Test prefixes by trust: `infra_`, `layout_`,
+  `unit_`, `reg_`, `draw_`, `blit_`, `font_`, `sys_`, `rand_`, `perf_`.
+- **Layout tests:** `gxe_pkg` (through `tb_top` outputs) and the C++ side
+  (`generated/gx_regs.h`, used directly) against `gx-registers.json`.
+- **Reference model** (`tb/cpp/ref_gx.*`): written from `gx-spec.md`, never
+  from the RTL or QEMU. Early tests compute their expected pixels inline from
+  the spec, so the model is checked as well as used.
+- **Driver sequences as tests:** the recipes of `gx-spec.md` §9-§10, the PROM
+  init sequence, and pixrect/Xsun/NetBSD register sequences, replayed against
+  the RTL and the model.
+- **Pixel-exactness where it is defined:** rectangles, BLIT, FONT, ROPs and
+  masks must be bit-exact. For lines and polygons the spec is open
+  (§14.2), so the target is pixrect's scan-line fill: sundiag requires
+  hardware quads to match it. Differences from QEMU's model are recorded
+  as findings, not fixed by imitation.
+- **Lint and synthesis:** `make lint` (Verilator `-Wall`, fatal), Icarus
+  parse, Yosys elaboration, and an out-of-context timing/area run on the
+  target FPGA (D3).
+
+## 6. Co-simulation with `qemu-sun3`
+
+The system-level check, run separately from `make test`, follows RD5480's
+`cosim/` pattern:
+
+- `cosim/rtl/`: the Verilated engine as a shared library with a small,
+  versioned C ABI (register read/write with stall, VRAM pointer, dirty
+  rectangles). The framebuffer model is QEMU's VRAM.
+- `cosim/patches/`: a QEMU patch on top of `qemu-sun3`'s patch stack. With
+  `GXE_RTL=<lib>` set, `cg6.c` forwards FHC/THC/DAC/FBC/TEC accesses to the
+  RTL, which draws into the cg6 VRAM. Unset, QEMU's own model runs, and the
+  two screens are compared.
+- `GXE_RTL_CHECK=1`: at each issued command, snapshot VRAM, run the command
+  on the reference model as well, and report the first command that differs.
+- Workloads, in increasing cost:
+  1. PROM 3.0.1 to the banner and `>` prompt (FONT text, fills, scrolling
+     BLITs), plus a scripted `prom-expect.py` session that scrolls;
+  2. SunOS 4.1.1 console, then SunView (shelltool, clock, textedit);
+  3. OpenWindows 2.0 (xnews, olwm, cmdtool, File Manager): lines, polygons,
+     patterns, cursor.
+- `cosim/scripts/`: build `qemu-sun3` (its own `setup-qemu.sh`) into `work/`,
+  apply the cosim patch, run each workload headless and save `screen.ppm`
+  and the logs in `work/runs/`.
+
+## 7. Decisions needed (default in bold, used until decided otherwise)
+
+- **D1. Video output.** (a) **The engine holds the THC/DAC state, generates
+  timing and vblank, and exports palette, cursor and timing for the
+  downstream video pipeline**; (b) also ship an optional `gxe_scanout`
+  (second read master, palette lookup, 32×32 cursor overlay, RGB + sync
+  out) in a late milestone. Both downstream projects already have scan-out
+  (SBusFPGA's `cg6_fb`, Sun-3_FPGA's bw2 path), so (a) first.
+- **D2. Direct VRAM access (DFB).** (a) **The integrator maps VRAM straight
+  onto its memory, and the engine exports `busy_o`** (software already waits
+  for idle before touching VRAM, §3.3); (b) optionally a 32-bit DFB slave
+  that goes through the engine's own memory port, which serialises with
+  drawing and fixes the byte order once. To be revisited at M5 with the
+  co-simulation, and with `SBusFPGA`'s memory layout.
+- **D3. Target FPGA and clock (decided).** 100 MHz in both systems. The gate
+  is ≥ 110 MHz out of context on XC7A35T-1 and XC7A100T-1 at every
+  `MEM_DW`. Area matters most on the A35T (20.8k LUTs, 50 BRAM36, shared with
+  the SBus logic and the other peripherals): the budget is set in M8 against
+  what `cg6_accel` with its VexRiscv, ROM and RAM uses today. An occasional
+  MAX 10 synthesis checks portability.
+- **D4. Licence.** **CERN-OHL-S-2.0**, as RD5480; MIT for the files taken
+  from Wish7990.
+- **D5. Wishbone flavour for the master.** Classic with bursts (as RD5480)
+  or pipelined; decided at M2.
+
+## 8. Milestones
+
+Each milestone starts by writing its tests as pending with real bodies.
+
+| # | Content | Done when |
+|---|---|---|
+| **M0** | Scaffolding: `Makefile`, `scripts/env.sh`, `tb/` framework imported, `doc/interface.md`, `gxe_pkg` and the layout tests against `gx-registers.json`, `make lint` / `synth`. | `infra_` and `layout_` pass; lint silent. |
+| **M1** | Register slave and everything that does not draw: block decode, FHC (ID, REV, RO alias, RES → pitch), THC registers and HCMISC, cursor, `gxe_thc_timing` with vsync/vblank/irq, Bt458 sequencing, TEC register storage incl. INTERNAL0/1, FBC plain registers, MISC "0 = unchanged", STATUS write semantics, vertex ring and indexed ports. | The PROM 3.0.1 and SunOS `cg6_init` register sequences (§9) play back with the right read values; context save/restore round-trips (§11). |
+| **M1b** | Integration probe: the FBC/TEC slave alone (`HAS_SYS_REGS=0`) wrapped for LiteX next to SBusFPGA's `cg6_fb`, register-compatible with `cg6_accel` (same region, same interrupt and vblank inputs). No drawing yet. | It elaborates in SBusFPGA's SoC. The interface is frozen before the engine grows. |
+| **M2** | Memory port (`gxe_wbm`, 64/128) and the span engine: rectangle DRAW via IRECT and X/Y registers with DRAWSTATUS issue, clip, full ROP model, PLANEMASK (RMW), PIXELMASK, pattern and PATTALIGN, PATT/PLANE/PIXEL overrides, BUSY. | §10.2 and §10.8 recipes bit-exact; access-log rules hold (fills never read). |
+| **M3** | BLIT: any overlap direction, unaligned source/destination, ROP, clip on the destination, BLIT_SRC_CHK classification, exceptions. | §10.3 recipe; random BLITs against the model. |
+| **M4** | FONT: COLOR1 expansion (opaque and transparent), COLOR8 write and **read**, AUTOINCX/Y, spans wider than 32, PIXELMASK between writes, the bus stall on a busy FONT. | §10.4/§10.5; pixrect text and stencil sequences. **PROM 3.0.1 now has everything it uses.** |
+| **M5** | Co-simulation (§6) with workload 1: the banner, the prompt and scrolling identical to QEMU's model, every command matching the reference model. | Screens identical; D2 decided. |
+| **M6** | Rasteriser: points, lines (balanced, both end points), triangles, quads (two edge walkers, sorted spans, hourglass), OVERLAP/NONOVERLAP, test window, scan direction, DRAW_SOFTWARE for four-edge scan lines, coordinate overflow. | Bit-exact against pixrect's scan-line fill on a random corpus; deviations from QEMU written up. |
+| **M7** | Co-simulation workloads 2 and 3 (SunOS 4.1.1, SunView, OpenWindows). | Screens identical, or every difference explained in `doc/errata.md` and resolved against the spec. |
+| **M8** | Throughput and area: command queue depth (FULL), overlapping span set-up with memory, read-ahead for BLIT/RMW, `perf_` tests with floors; out-of-context timing on the D3 target. | Fill at 128 bits close to one bus word per clock; documented area per configuration. |
+| **M9** | LiteDRAM native port (64/128), the regression running on both ports, a DDR3-like latency model (reuse RD5480's `ldr` model). | `make test-all` green on every width × port. |
+| **M10** | Remaining FBC features: double buffering (BWRITE0/1, BREAD, BDISP, `vmsize` ≥ 2 MiB), PICK and accumulated status, HRMONO and LINEAR raster ops (optional parameter). | Directed tests from the FBC manual. |
+| **M11** | TEC transform pipeline (optional, `HAS_TEC_XFORM`): MV/VDC matrices, clip check, perspective divide, autoload into the FBC, int/fixed/float views. Needed only by sundiag and XGL. | sundiag-style sequences (§10.11). |
+| **M12** | Single-chip variants for SBus boards: LSC/TGX timing registers (THC `0x0A0`-`0x0CC`), STRAP, sense, REV 6/8/11 behaviour (and their idle rules), Bt467 ID. | PROM sequences from IPX/LX/TurboGX+ (`work/notes/tgxplus.md`) play back. |
+| **M13** | Integration: LiteX wrapper (`litex/gxe.py`) replacing SBusFPGA's `cg6_accel`; a P4 card for Sun-3_FPGA (all three blocks, `HAS_SYS_REGS=1`, its own scan-out fed from the exported state); `doc/porting.md`; optional `gxe_scanout` (D1b). | NetBSD's accelerated console and X11 on SBusFPGA at least as well as the VexRiscv emulation; SunOS 4.1.1 SunView on Sun-3_FPGA. |
+
+**Status (2026-12-13):** M0 done. The M1 to M4 RTL is written and passes
+the regression against the reference model, in every `test-all`
+configuration: 32 tests covering registers, classification, rectangles,
+BLIT in all overlap directions, FONT COLOR1/COLOR8 write and read. Still open
+before M1 to M4 are done: playback of the PROM/`cg6_init` traces (§9 of
+gx-spec), access-log rules for fills, the pixrect sequences, and M1b.
+
+M0-M5 is the shortest path to something the downstream projects can try:
+it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.
+
+## 9. Risks
+
+- **Line and polygon edges** are not fully specified (§14.2). Mitigation:
+  pixrect as the reference, a random corpus, and errata.
+- **Classification timing:** the status must be correct on the read that
+  follows the last vertex write, and the classifier is comparator-heavy
+  (the original used 56 comparisons for 44 status bits). Mitigation: update
+  it incrementally on each write, and stall the status read until it is
+  ready.
+- **Queue sizing** (§4.4): deep enough that the slave never waits at SBus
+  or 68020 write rates, small enough for the A35T. Measure in M8, starting
+  from SBusFPGA's figures: its 2048-entry FONT FIFO was needed only because
+  its drawing ran in software.
+- **PLANEMASK cost:** every masked write is a read-modify-write, unlike the
+  VRAM's free write-per-bit. This is correct, but slower: measure it in M8.
+- **Unknown registers** (FBC `0x020`-`0x07C`, COLORn, I*COL): read 0,
+  ignore writes, and log them in simulation.

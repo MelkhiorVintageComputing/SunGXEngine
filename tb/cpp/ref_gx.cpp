@@ -27,7 +27,10 @@ int32_t sat16(int32_t v) { return std::max(-32768, std::min(32767, v)); }
 
 }  // namespace
 
-RefGx::RefGx(int vram_log2) : vram_(size_t(1) << vram_log2, 0) { reset(); }
+RefGx::RefGx(int vram_log2) : vram_(size_t(1) << vram_log2, 0) {
+  tec.autoload = [this](uint32_t off, uint32_t v, uint32_t code) { indexed(off, v, int(code)); };
+  reset();
+}
 
 void RefGx::reset() {
   blit_chk_ = 1; data_ = 1; draw_ = 1; bw0_ = 1; bw1_ = 0; bread_ = 0; bdisp_ = 0;
@@ -43,6 +46,7 @@ void RefGx::reset() {
   alignx_ = aligny_ = 0;
   pattalign_ = 0;
   for (auto& p : pattern_) p = 0;
+  tec.reset();
   tec_mv_ = tec_clip_ = tec_vdc_ = 0;
   for (auto& c : tec_cmd_) c = 0;
   for (auto& b : tec_data_)
@@ -104,6 +108,8 @@ uint32_t RefGx::common() const {
   if (acc_pick_) v |= GX_FBC_STATUS_ACC_PICK_FIELD;
   if (field(rasterop_, GX_FBC_RASTEROP_ATTR_SHIFT, 2) == 1) v |= GX_FBC_STATUS_UNSUPPORTED_ATTR_FIELD;
   if (data_ == 3) v |= GX_FBC_STATUS_HRMONO_FIELD;
+  // TEC CLIPCHECK.EXCEPTION (sticky until software clears it)
+  if (tec_xform && tec.exception()) v |= GX_FBC_STATUS_TEC_EXCEPTION_FIELD;
   v |= clipcheck_ ? GX_FBC_STATUS_TEC_INTERSECT_FIELD : GX_FBC_STATUS_TEC_VISIBLE_FIELD;
   return v;
 }
@@ -318,17 +324,23 @@ uint32_t RefGx::font_read() {
 }
 
 // Indexed vertex ports (3.2, Table 3-1)
-void RefGx::indexed(uint32_t off, uint32_t v) {
+void RefGx::indexed(uint32_t off, uint32_t v, int code) {
   static const int loads[5] = {4, 3, 2, 1, 2};
   uint32_t obj = (off - 0x800) >> 6;
   bool rel = off & 0x10;
   uint32_t coord = (off >> 2) & 3;
   if (obj > 4 || (off & 0x20) || coord == 3) return;
   uint32_t i = index_;
-  if (coord == 2) {
-    for (int n = 0; n < loads[obj]; n++) clipcheck_ &= ~(3u << (16 + 2 * ((i + n) & 3)));
-    return;
+  // the vertices' clip codes: a Z write sets its own (host: inside), an
+  // autoloaded X or Y its axis'
+  if (coord == 2 || code >= 0) {
+    const uint32_t c = code < 0 ? 0 : uint32_t(code);
+    for (int n = 0; n < loads[obj]; n++) {
+      const int sh = 8 * int(coord) + 2 * int((i + n) & 3);
+      clipcheck_ = (clipcheck_ & ~(3u << sh)) | c << sh;
+    }
   }
+  if (coord == 2) return;
   int32_t* vtx = coord == 0 ? x_ : y_;
   int32_t base = rel ? vtx[(i - 1) & 3] : (coord == 0 ? rastoffx_ : rastoffy_);
   int32_t nv = int32_t(uint32_t(v) + uint32_t(base));
@@ -339,6 +351,10 @@ void RefGx::indexed(uint32_t off, uint32_t v) {
 // ---- register access -------------------------------------------------------------
 
 void RefGx::write(uint32_t off, uint32_t v) {
+  if (off >= 0x1000 && tec_xform) {
+    tec.write(off - 0x1000, v);
+    return;
+  }
   if (off >= 0x1000) {
     off -= 0x1000;
     if (off == 0x000) tec_mv_ = v;
@@ -411,6 +427,7 @@ void RefGx::write(uint32_t off, uint32_t v) {
 }
 
 uint32_t RefGx::read(uint32_t off) {
+  if (off >= 0x1000 && tec_xform) return tec.read(off - 0x1000);
   if (off >= 0x1000) {
     off -= 0x1000;
     if (off == 0x000) return tec_mv_;

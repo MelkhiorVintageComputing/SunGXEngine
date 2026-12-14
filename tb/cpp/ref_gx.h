@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "ref_tec.h"
+
 namespace rtb {
 
 class RefGx {
@@ -37,6 +39,10 @@ class RefGx {
   // buffer; each buffer that BWRITE0/1 enables gets the result, its planes
   // that the plane mask protects kept (the mask is the VRAM's write mask).
   bool dbuf = false;
+  // The TEC transform pipeline (HAS_TEC_XFORM, ref_tec.h); without it the TEC
+  // registers only store what is written (DATA as two 32-bit words).
+  bool tec_xform = false;
+  RefTec tec;
   void vblank() { vblank_occ_ = true; }
   int bdisp() const { return dbuf && bdisp_ == 2; }   // the buffer to display
 
@@ -69,7 +75,8 @@ class RefGx {
   void font_write(uint32_t v);
   uint32_t font_read();
   void font_advance();
-  void indexed(uint32_t off, uint32_t v);
+  // code: the clip code an autoload brings (FBC CLIPCHECK), -1 for the host
+  void indexed(uint32_t off, uint32_t v, int code = -1);
   bool span(int y, bool overlap, int64_t* l, int64_t* r) const;
 
   std::vector<uint8_t> vram_;

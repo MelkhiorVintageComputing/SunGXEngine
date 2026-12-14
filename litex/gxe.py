@@ -23,7 +23,7 @@ from migen import *
 from litex.soc.interconnect import wishbone
 
 GXE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-GXE_SOURCES = ["gxe_pkg.sv", "gxe_fifo.sv", "gxe_fbc.sv", "gxe_sys.sv", "gxe_edge.sv", "gxe_engine.sv",
+GXE_SOURCES = ["gxe_pkg.sv", "gxe_fifo.sv", "gxe_tec_fpu.sv", "gxe_tec.sv", "gxe_fbc.sv", "gxe_sys.sv", "gxe_edge.sv", "gxe_engine.sv",
                "gxe_wbm.sv", "gxe_litedram.sv", "gxe_top.sv"]
 
 # FHC.CONFIG.RES: the pitch.  The engine draws at these widths only.
@@ -48,7 +48,8 @@ def vram_log2_for(hres, vres):
 class GXEngine(Module):
     def __init__(self, platform, mem_dw=128, vram_log2=20, fb_base=0, config=None,
                  hres=1152, chunk=32, cq_depth=16, aq_depth=16, rty_clks=0,
-                 fbid=0x60, fbc_rev=1, has_poly=True, ldr_port=None, dbuf=False):
+                 fbid=0x60, fbc_rev=1, has_poly=True, ldr_port=None, dbuf=False,
+                 tec_xform=False):
         if ldr_port is not None:
             mem_dw = ldr_port.data_width
         assert mem_dw in (64, 128)
@@ -67,6 +68,8 @@ class GXEngine(Module):
         # dbuf: the VRAM is two buffers, buffer 1 in its upper half; bdisp is
         # 1 while software wants buffer 1 displayed (MISC.BDISP)
         self.bdisp = Signal()
+        # tec_xform: the TEC transforms points (matrices, clip check,
+        # autoload into the FBC) instead of only storing its registers
 
         fb_adr = Signal(32 - lg)
         if ldr_port is None:
@@ -103,7 +106,8 @@ class GXEngine(Module):
         self.specials += Instance("gxe_top",
             p_MEM_DW=mem_dw, p_LITEDRAM=int(ldr_port is not None), p_VRAM_LOG2=vram_log2, p_CHUNK=chunk,
             p_CQ_DEPTH=cq_depth, p_AQ_DEPTH=aq_depth,
-            p_HAS_SYS_REGS=0, p_HAS_POLY=int(has_poly), p_DBUF=int(dbuf), p_RTY_CLKS=0,
+            p_HAS_SYS_REGS=0, p_HAS_POLY=int(has_poly), p_DBUF=int(dbuf),
+            p_HAS_TEC_XFORM=int(tec_xform), p_RTY_CLKS=0,
             p_FBID=fbid, p_FBC_REV=fbc_rev,
             i_clk_i=ClockSignal("sys"), i_rst_i=ResetSignal("sys"),
 

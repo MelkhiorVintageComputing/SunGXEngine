@@ -39,6 +39,7 @@ make test T=blit FLAGS=-v  # a subset, with notes
 make test MEM_DW=128 VRAM_LOG2=22 HAS_SYS_REGS=0
 make test MEM_PORT=litedram  # the VRAM over a LiteDRAM native port (DDR3 model)
 make test DBUF=1 VRAM_LOG2=21  # two buffers, buffer 1 in the VRAM's upper half
+make test HAS_TEC_XFORM=1   # the TEC transforms (tec_ tests; they skip without it)
 make test-all              # every configuration in TEST_ALL; build/test-*.log
 make wave T=<test>         # build/waves/<test>.vcd
 make lint                  # Verilator -Wall over 16 parameter sets: must stay silent
@@ -64,6 +65,8 @@ The traces carry Sun's PROM font and stay in `work/`, uncommitted.
 - `src/gxe_sys.sv`: DAC, FHC, THC, timing.
 - `src/gxe_engine.sv`: DRAW, BLIT and FONT, per bus word.
 - `src/gxe_edge.sv`: one quad edge walked a scan line at a time (`HAS_POLY`).
+- `src/gxe_tec.sv`, `src/gxe_tec_fpu.sv`: the TEC transform pipeline and its
+  36-bit arithmetic (`HAS_TEC_XFORM`).
 - `src/gxe_wbm.sv`: Wishbone master (from RD5480).
 - `src/gxe_litedram.sv`: LiteDRAM native port in its place (`LITEDRAM`, from RD5480).
 - `src/gxe_top.sv`.
@@ -72,13 +75,13 @@ The traces carry Sun's PROM font and stay in `work/`, uncommitted.
 - `tb/sv/tb_top.sv`: wiring, plus the `layout_vals` export, in the same order as
   `tb/cpp/tests/layout_names.inc`.
 - `tb/cpp/ref_gx.*`: the reference model, written from gx-spec. Never derive
-  it from the RTL.
+  it from the RTL. `tb/cpp/ref_tec.*`: its TEC, from the TEC manual.
 - `tb/cpp/gx_driver.*`: register access and gx-spec 10 recipes. With a mirror
   set, every FBC/TEC access goes to the model too and reads are compared.
 - `tb/cpp/gx_check.*`: VRAM comparison.
 - `tb/cpp/ldr.*`: LiteDRAM port model with DDR3 timing (from RD5480).
 - Tests: `tb/cpp/tests/test_*.cpp`, prefixes `infra_ layout_ reg_ draw_ blit_ font_
-  mem_ recipe_ bus_ trace_ perf_`.
+  mem_ recipe_ bus_ trace_ perf_ tec_`.
 
 ## Conventions (as RD5480)
 

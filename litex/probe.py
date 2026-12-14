@@ -54,7 +54,7 @@ class Probe(SoCMini):
             self.ldr_port = port = LiteDRAMNativePort("both", address_width=28 - log2_int(mem_dw // 8),
                                                       data_width=mem_dw)
             self.submodules.gxe = GXEngine(platform, vram_log2=20, fb_base=0x0100000,
-                                           config=fhc_config(1152), ldr_port=port)
+                                           config=fhc_config(1152), ldr_port=port, tec_xform=True)
             pins = platform.request("ldr")
             self.comb += [
                 pins.cmd_valid.eq(port.cmd.valid), pins.cmd_we.eq(port.cmd.we),

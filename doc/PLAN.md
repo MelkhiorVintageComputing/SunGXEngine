@@ -312,7 +312,7 @@ Each milestone starts by writing its tests as pending with real bodies.
 | **M8** | Throughput and area: command queue depth (FULL), overlapping span set-up with memory, read-ahead for BLIT/RMW, `perf_` tests with floors; out-of-context timing on the D3 target. | Fill at 128 bits close to one bus word per clock; documented area per configuration. |
 | **M9** | LiteDRAM native port (64/128), the regression running on both ports, a DDR3-like latency model (reuse RD5480's `ldr` model). | `make test-all` green on every width × port. |
 | **M10** | Remaining FBC features: double buffering (BWRITE0/1, BREAD, BDISP, `vmsize` ≥ 2 MiB), PICK and accumulated status, HRMONO and LINEAR raster ops (optional parameter). | Directed tests from the FBC manual. |
-| **M11** | TEC transform pipeline (optional, `HAS_TEC_XFORM`): MV/VDC matrices, clip check, perspective divide, autoload into the FBC, int/fixed/float views. Needed only by sundiag and XGL. | sundiag-style sequences (§10.11). |
+| **M11** | TEC transform pipeline (optional, `HAS_TEC_XFORM`): MV/VDC matrices, clip check, perspective divide, autoload into the FBC, int/fixed/float views. Used by sundiag, XGL and, as M11 found, xnews (errata #16). | sundiag-style sequences (§10.11). |
 | **M12** | Single-chip variants for SBus boards: LSC/TGX timing registers (THC `0x0A0`-`0x0CC`), STRAP, sense, REV 6/8/11 behaviour (and their idle rules), Bt467 ID. | PROM sequences from IPX/LX/TurboGX+ (`work/notes/tgxplus.md`) play back. |
 | **M13** | Integration: LiteX wrapper (`litex/gxe.py`) replacing SBusFPGA's `cg6_accel`; a P4 card for Sun-3_FPGA (all three blocks, `HAS_SYS_REGS=1`, its own scan-out fed from the exported state); `doc/porting.md`; optional `gxe_scanout` (D1b). | NetBSD's accelerated console and X11 on SBusFPGA at least as well as the VexRiscv emulation; SunOS 4.1.1 SunView on Sun-3_FPGA. |
 
@@ -447,6 +447,26 @@ feeds no pixel) but not with two. `test-all` adds three DBUF configurations,
 16 × 69 tests; `make ooc OOC_EXTRA="DBUF=1'b1"`: XC7A35T, 128 bits, no sys
 regs, 114.5 MHz, 10,157 LUTs (+290); XC7A100T, 64 bits, 4 MiB, 113.8 MHz,
 9,472 LUTs (+100).
+
+M11: the TEC transform pipeline, `HAS_TEC_XFORM = 1` (default 0, which
+keeps QEMU's storage-only TEC; `doc/interface.md` 6). `gxe_tec` sequences
+points (MV, clip check, divide, VDC, autoload) and COMMANDs through one
+36-bit arithmetic unit, `gxe_tec_fpu` (28-bit significands, round to
+nearest, ties away; multiply 8 clocks, add 7, divide 37), and the FBC holds
+every access while it works. The model (`ref_tec.cpp`) is written from the
+TEC manual, and `tec_` tests check hand-worked values, sundiag's view matrix
+and points, the clip check, autoloaded quads drawn, relative points, a
+random mix, sundiag's wings and a timing (10 tests; they skip without the parameter).
+A sundiag point takes about 330 clocks, host accesses included. The manual's
+3.4 (divide) is lost, so the divide is ours (errata #17-21). The OpenWindows
+trace shows xnews using the TEC, against gx-spec (errata #16): with the
+transforming RTL in co-simulation, a stray 6-pixel mark that QEMU leaves on
+the OpenWindows screen is gone. `test-all` adds three configurations with the
+parameter, 19 × 79 tests. `make ooc OOC_EXTRA="HAS_TEC_XFORM=1'b1"`: XC7A100T,
+64 bits, 4 MiB, 114.8 MHz, 11,117 LUTs (+1,745), 5,846 FFs, 4 DSPs; XC7A35T,
+128 bits, no sys regs, 111.9 MHz, 11,676 LUTs (+1,809). The first run made
+86.9 MHz: the clip check compared a LUT RAM read in the clock it was read;
+it now takes two clocks an axis.
 
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.

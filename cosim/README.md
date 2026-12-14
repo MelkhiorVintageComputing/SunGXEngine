@@ -90,7 +90,10 @@ Environment, for QEMU:
 | `GXE_RTL_TRACE=1` | the library logs every access and how many clocks it took |
 
 `make -C cosim/rtl MEM_DW=128` builds the 128-bit engine instead, and
-`HAS_POLY=0` the engine without the rasteriser.
+`HAS_POLY=0` the engine without the rasteriser. `HAS_TEC_XFORM=1` builds the
+engine whose TEC transforms: QEMU's only stores, so TEC data reads, and
+whatever xnews draws from them, then differ by design (doc/errata.md #16).
+The library is rebuilt whenever the configuration changes.
 
 ## Results (2026-12-13)
 
@@ -112,6 +115,13 @@ a third fewer than before it). `cg6test` takes 6 minutes (both runs). The SunVie
 OpenWindows run found errata #12: software writes VRAM right after FONT
 without waiting for BUSY, and `busy_o` had a one-clock hole after a FONT
 write's ACK.
+
+With HAS_TEC_XFORM = 1 (2026-12-14): `cg6test` ends with status 0 and the
+screen and VRAM are identical to QEMU's, though 532,803 TEC data reads
+differ (sundiag's sine test reads the points' screen coordinates; QEMU
+answers 0). In `openwin`, xnews's TEC reads differ, and the final VRAM
+differs in 6 pixels: a mark QEMU leaves left of the Wastebasket icon is not
+drawn (doc/errata.md #16).
 
 With HAS_POLY = 0, STATUS differs 1,226 and 9,742 times in its DRAW_HW/SW
 bits (errata #7); screens and VRAM are identical either way.

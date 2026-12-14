@@ -114,6 +114,7 @@ void Env::bind_models() {
 
   drv_.reset(new GxDriver(*sim_, *fbc_, *sys_));
   ref_.reset(new RefGx(cfg_.vram_log2));
+  ref_->tec_xform = HAS_TEC_XFORM != 0;
 }
 
 void Env::power_on_reset(int cycles) {

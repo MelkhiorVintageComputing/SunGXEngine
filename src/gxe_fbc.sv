@@ -14,7 +14,10 @@
 //   - on STATUS, DRAWSTATUS and BLITSTATUS, until the classifier has seen the
 //     last write (SETTLE clocks);
 //   - on a FONT write when the queues are full;
-//   - on a FONT read (COLOR8), until the engine has read the pixels.
+//   - on a FONT read (COLOR8), until the engine has read the pixels;
+//   - with HAS_TEC_XFORM, on any access while the TEC computes (a point
+//     or a COMMAND: a few microseconds), and on a TEC data read until its
+//     value is converted to the host's type.
 // A DRAWSTATUS or BLITSTATUS read that finds the queues full reports FULL,
 // which software retries (gx-spec 10.1).
 //
@@ -38,6 +41,7 @@ module gxe_fbc #(
     parameter int CQ_DEPTH = 16,     // command queue
     parameter int AQ_DEPTH = 16,     // attribute-set queue
     parameter bit HAS_TEC  = 1'b1,   // TEC registers stored (context switches)
+    parameter bit HAS_TEC_XFORM = 1'b0,   // the TEC transforms (gxe_tec); else storage only
     parameter bit HAS_POLY = 1'b1,   // the engine draws any quad; else only
                                      // axis-aligned ones, the rest DRAW_SOFTWARE
     parameter bit DBUF     = 1'b0,   // two buffers (BWRITE1, BREAD, BDISP)
@@ -279,6 +283,7 @@ module gxe_fbc #(
     // The TEC's summary: FBC CLIPCHECK holds the vertices' clip codes, all
     // zero (inside) unless the TEC or a Z write put something there.
     status_now[gxe_pkg::ST_TEC_INTERSECT] = clipcheck_q != '0;
+    status_now[gxe_pkg::ST_TEC_EXCEPTION] = tec_exc;
     status_now[gxe_pkg::ST_TEC_VISIBLE]   = clipcheck_q == '0;
     status_now[15:0] = class_q;
   end
@@ -325,7 +330,7 @@ module gxe_fbc #(
   assign tec_idx = {tec_vdc_q[gxe_pkg::VDC_TYPE +: 3] == gxe_pkg::VDC_TYPE_INTERNAL1, wbs_adr_i[5:0]};
 
   always_ff @(posedge clk_i) begin
-    if (HAS_TEC && tec_we) tec_data[tec_idx] <= wbs_dat_i;
+    if (HAS_TEC && !HAS_TEC_XFORM && tec_we) tec_data[tec_idx] <= wbs_dat_i;
   end
 
   // ---- the slave --------------------------------------------------------------
@@ -352,14 +357,55 @@ module gxe_fbc #(
   wire        full_word = wbs_sel_i == 4'hf;
   wire        settled = settle_q == '0;
 
+  // ---- the TEC transform pipeline (HAS_TEC_XFORM) ------------------------------
+  logic        tec_busy, tec_rvalid, tec_exc, al_valid;
+  logic [31:0] tec_rdat, al_dat;
+  logic [11:0] al_off;
+  logic [1:0]  al_code;
+  logic        tec_rpend_q;   // a TEC read handed over, its value not back yet
+  // Every access waits while the TEC computes, but for the read that waits
+  // for its own value.
+  wire tec_hold = HAS_TEC_XFORM && tec_busy && !tec_rpend_q;
+  wire tec_go   = HAS_TEC_XFORM && req && tec && !tec_hold &&
+                  (wbs_we_i ? full_word : !tec_rpend_q);
+  generate
+    if (HAS_TEC_XFORM) begin : g_tec
+      gxe_tec u_tec (
+        .clk_i, .rst_i,
+        .h_go_i(tec_go), .h_we_i(wbs_we_i), .h_off_i(off), .h_dat_i(wbs_dat_i),
+        .h_rvalid_o(tec_rvalid), .h_rdat_o(tec_rdat), .busy_o(tec_busy),
+        .al_valid_o(al_valid), .al_off_o(al_off), .al_dat_o(al_dat), .al_code_o(al_code),
+        .exc_o(tec_exc)
+      );
+    end else begin : g_notec
+      assign tec_busy = 1'b0;
+      assign tec_rvalid = 1'b0;
+      assign tec_exc = 1'b0;
+      assign al_valid = 1'b0;
+      assign tec_rdat = '0;
+      assign al_dat = '0;
+      assign al_off = '0;
+      assign al_code = '0;
+    end
+  endgenerate
+
   // Indexed vertex port decode (gx-spec 3.2, Table 3-1)
   wire [3:0]  ix_obj   = off[9:6];
-  wire        ix_rel   = off[4];
   wire [1:0]  ix_coord = off[3:2];
   wire        ix_port  = off[11:10] == 2'b10 && ix_obj <= 4'd4 && !off[5] && ix_coord != 2'd3;
+  // An indexed write takes effect from the host or, while the host waits,
+  // from a TEC autoload.
+  wire        host_ix  = req && wbs_we_i && full_word && !tec && !tec_hold && ix_port;
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire [11:0] ixw_off  = al_valid ? al_off : off;   // the port's bits 9:6, 4:2
+  /* verilator lint_on UNUSEDSIGNAL */
+  wire [31:0] ixw_v    = al_valid ? al_dat : wbs_dat_i;
+  wire [3:0]  ixw_obj  = ixw_off[9:6];
+  wire        ixw_rel  = ixw_off[4];
+  wire [1:0]  ixw_coord = ixw_off[3:2];
   logic [2:0] ix_loads;
   always_comb begin
-    case (ix_obj)
+    case (ixw_obj)
       4'd0: ix_loads = 3'd4;   // POINT
       4'd1: ix_loads = 3'd3;   // LINE
       4'd2: ix_loads = 3'd2;   // TRI
@@ -485,17 +531,28 @@ module gxe_fbc #(
       settle_q <= 2'(SETTLE);
     end
 
-    if (req && wbs_we_i) begin
+    if (!req) tec_rpend_q <= 1'b0;
+    if (req && tec_hold) begin
+      // ------------------------------------------------- the TEC computes
+      if (give_up) begin
+        rty_q  <= 1'b1;
+        wait_q <= '0;
+      end else begin
+        wait_q <= wait_q + 1'b1;
+      end
+    end else if (req && wbs_we_i) begin
       // ---------------------------------------------------------------- write
       v = wbs_dat_i;
       if (!full_word) begin
         ack_q <= 1'b1;                 // ignored
       end else if (tec) begin
-        ack_q <= 1'b1;
-        if (off == gxe_pkg::TEC_MV_MATRIX)       tec_mv_q <= v;
-        else if (off == gxe_pkg::TEC_CLIPCHECK)  tec_clip_q <= v;
-        else if (off == gxe_pkg::TEC_VDC_MATRIX) tec_vdc_q <= v;
-        else if (off[11:4] == 8'h01)             tec_cmd_q[off[3:2]] <= v;
+        ack_q <= 1'b1;                 // with HAS_TEC_XFORM, handed over (tec_go)
+        if (!HAS_TEC_XFORM) begin
+          if (off == gxe_pkg::TEC_MV_MATRIX)       tec_mv_q <= v;
+          else if (off == gxe_pkg::TEC_CLIPCHECK)  tec_clip_q <= v;
+          else if (off == gxe_pkg::TEC_VDC_MATRIX) tec_vdc_q <= v;
+          else if (off[11:4] == 8'h01)             tec_cmd_q[off[3:2]] <= v;
+        end
       end else if (off == gxe_pkg::FBC_FONT) begin
         if (!(font_pick || mode_unimpl) && !can_push) begin
           // wait for room
@@ -514,23 +571,7 @@ module gxe_fbc #(
         ack_q <= 1'b1;
         settle_q <= 2'(SETTLE);
         if (ix_port) begin
-          // Indexed vertex entry (gx-spec 3.2)
-          i = index_q;
-          if (ix_coord == 2'd2) begin
-            // Z: no value, only the vertices' Z clip codes, cleared to "inside"
-            for (int n = 0; n < 4; n++)
-              if (n < int'(ix_loads)) clipcheck_q[16 + 2*((int'(i) + n) % 4) +: 2] <= 2'b00;
-          end else if (ix_coord == 2'd0) begin
-            nv = v + (ix_rel ? x_q[i - 2'd1] : rastoffx_q);
-            for (int n = 0; n < 4; n++)
-              if (n < int'(ix_loads)) x_q[(int'(i) + n) % 4] <= nv;
-            index_q <= i + 2'd1;
-          end else begin
-            nv = v + (ix_rel ? y_q[i - 2'd1] : rastoffy_q);
-            for (int n = 0; n < 4; n++)
-              if (n < int'(ix_loads)) y_q[(int'(i) + n) % 4] <= nv;
-            if (ix_obj == 4'd4) index_q <= i + 2'd1;
-          end
+          // indexed vertex entry: below (host_ix)
         end else begin
           case (off)
             gxe_pkg::FBC_MISC: begin
@@ -646,9 +687,41 @@ module gxe_fbc #(
             wait_q <= wait_q + 1'b1;
           end
         end
+      end else if (HAS_TEC_XFORM && tec) begin
+        // the TEC converts the value (or answers the next clock)
+        if (tec_rpend_q && tec_rvalid) begin
+          ack_q <= 1'b1;
+          dat_q <= tec_rdat;
+          tec_rpend_q <= 1'b0;
+        end else if (tec_go) begin
+          tec_rpend_q <= 1'b1;
+        end
       end else begin
         ack_q <= 1'b1;
         dat_q <= rd_val;
+      end
+    end
+
+    // ---- indexed vertex entry (gx-spec 3.2), from the host or an autoload ----
+    if (host_ix || al_valid) begin
+      i = index_q;
+      if (al_valid) settle_q <= 2'(SETTLE);
+      // clip codes: a Z write sets its vertices' (the host's: inside), an
+      // autoloaded X or Y its axis' (TEC manual 3.3)
+      if (ixw_coord == 2'd2 || al_valid)
+        for (int n = 0; n < 4; n++)
+          if (n < int'(ix_loads))
+            clipcheck_q[8*int'(ixw_coord) + 2*((int'(i) + n) % 4) +: 2] <= al_valid ? al_code : 2'b00;
+      if (ixw_coord == 2'd0) begin
+        nv = ixw_v + (ixw_rel ? x_q[i - 2'd1] : rastoffx_q);
+        for (int n = 0; n < 4; n++)
+          if (n < int'(ix_loads)) x_q[(int'(i) + n) % 4] <= nv;
+        index_q <= i + 2'd1;
+      end else if (ixw_coord == 2'd1) begin
+        nv = ixw_v + (ixw_rel ? y_q[i - 2'd1] : rastoffy_q);
+        for (int n = 0; n < 4; n++)
+          if (n < int'(ix_loads)) y_q[(int'(i) + n) % 4] <= nv;
+        if (ixw_obj == 4'd4) index_q <= i + 2'd1;
       end
     end
 
@@ -667,6 +740,7 @@ module gxe_fbc #(
       cq_push <= 1'b0;
       aq_push <= 1'b0;
       fontr_wait_q <= 1'b0;
+      tec_rpend_q <= 1'b0;
       // The manuals give no reset values.  Start where the "unchanged"
       // encoding of the 2-bit fields means something (as QEMU's cg6 does).
       m_blit_q <= gxe_pkg::BLIT_EXCLUDE; m_data_q <= gxe_pkg::DATA_COLOR8;

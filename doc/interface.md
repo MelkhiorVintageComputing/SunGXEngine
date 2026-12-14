@@ -18,6 +18,7 @@ in §5, where the spec leaves room or the engine differs on purpose.
 | `CQ_DEPTH`, `AQ_DEPTH` | 16, 16 | powers of two | command queue, attribute-set queue |
 | `HAS_SYS_REGS` | 1 | 0, 1 | include DAC, FHC and THC behind `wbs_sys` |
 | `HAS_TEC` | 1 | 0, 1 | store the TEC registers (context switches read them back) |
+| `HAS_TEC_XFORM` | 0 | 0, 1 | the TEC transforms (§6): matrices, clip check, divide, COMMAND, autoload into the FBC. 0: the TEC page is storage, as in QEMU (errata #16) |
 | `HAS_POLY` | 1 | 0 | 1: the rasteriser draws any quad (points, lines, triangles, quads, OVERLAP and NONOVERLAP). 0: only rectangles; other quads report DRAW_SOFTWARE (errata #7), which saves the four edge walkers |
 | `DBUF` | 0 | 0, 1 | double buffering (§5.11): the VRAM is two buffers, buffer 1 in its upper half, each with `2^(VRAM_LOG2-1)` bytes (so `VRAM_LOG2` ≥ 21 for 1152×900). 0: one buffer, the whole VRAM |
 | `RTY_CLKS` | 0 | 0, or ≥ 2 | FBC slave: 0 waits as long as needed; otherwise an access that has waited this many clocks ends with RTY, without effect (§3) |
@@ -74,6 +75,8 @@ Nothing holds the bus while drawing, except where the answer must wait:
 | FONT write | the next clock, or once there is room in the command queue |
 | STATUS, DRAWSTATUS, BLITSTATUS | 3 clocks after the last write (the classifier settles). A refused issue (queue full) comes back at once with FULL and the exception bit; drivers already retry it (gx-spec 10.1) |
 | FONT read, COLOR8 | waits for everything queued ahead of it, then for the memory read |
+| TEC data read (`HAS_TEC_XFORM`) | a few clocks: the conversion to the host's type |
+| any FBC or TEC access while the TEC works (`HAS_TEC_XFORM`) | waits for the point or COMMAND to finish (§6.5) |
 | other reads | the next clock |
 
 Writes to attribute registers while commands are queued are safe. Every
@@ -201,3 +204,101 @@ everything accepted has been written to memory (on LiteDRAM: when the
 controller has taken the last write's data, which it does when it executes
 the write). While the host is in a VRAM
 access it issues no FBC access, so `busy_o` cannot rise again during the wait.
+
+## 6. TEC transform (`HAS_TEC_XFORM = 1`)
+
+The TEC manual (Sun, January 1988) is the source; its §3.4 (the perspective
+divide) and chapter 2 are missing, and where it is silent the choices below
+are ours (errata #16 to #21). `tb/cpp/ref_tec.cpp` models all of it, and
+`tec_` tests compare the two. With `HAS_TEC_XFORM = 0` the TEC page is
+storage with QEMU's masks, as before.
+
+### 6.1 Registers
+
+| Offset | Register | Behaviour |
+|---|---|---|
+| `0x000` | MV_MATRIX | bits 15 DIV, 14 AUTOLOAD, 13 H (W seen), 12 Z (Z seen), 10 I (0: 3 rows, 1: 4), 9:8 J (columns − 1), 5:0 base; reads back with mask `0xf73f`. Z and H are set by Z and W port writes and cleared at the end of each point |
+| `0x004` | CLIPCHECK | bit 31 EXCEPTION, 24 enable, then per axis x (7:0), y (15:8), z (23:16): bit 7 BACK, 6 LT, 5 IN, 4 GT accumulated since the last write, 3:2 the last point's LT/GT, 1:0 the LE/HE (≤ / ≥) selects. Writable bits `0x81ffffff`; 30:28 read the summary (§6.3) |
+| `0x008` | VDC_MATRIX | bits 15:13 TYPE (the data view), 12 VDC_EN, 8 K (0: 2D, 1: 3D), 5:0 base; mask `0xf13f` |
+| `0x010`-`0x01c` | COMMAND0-3 (the manual's COMMAND1-4) | one register: a write starts the command, with stride 1 to 4; any of the four reads the last command written |
+| `0x100`-`0x1fc` | DATA00-63 | 36-bit registers, read and written through TYPE's view (§6.2) |
+| `0x800`-`0xdff` | indexed ports | write only: X, Y, Z, W of point, line, triangle, quad, rect; absolute or relative; INT, FIXED, FLOAT at `0x800`, `0xa00`, `0xc00` as on the FBC. Y, Z, W go to DATA01-03 (Z and W set MV.Z, MV.H); X goes to DATA00 and runs the point |
+
+### 6.2 Numbers
+
+Inside, a number is 36 bits: sign (35), exponent (34:27, bias 127, 0 is
+zero) and a 27-bit fraction after a hidden 1. Every product, sum and
+quotient is the exact result rounded to a 28-bit significand, to nearest
+with ties away from zero. Beyond the largest magnitude a result saturates
+and sets CLIPCHECK.EXCEPTION; below the smallest it is zero.
+
+| TYPE | Write | Read |
+|---|---|---|
+| 0 INT | exact | rounded to nearest (ties away); saturates and sets EXCEPTION beyond 32 bits |
+| 1 FIXED | 16.16, exact | 16.16, the same rounding and saturation |
+| 2 FLOAT | IEEE single; denormals are zero, infinities and NaNs saturate with EXCEPTION | rounded to 24 bits; beyond the single range `±0x7f7fffff` with EXCEPTION |
+| 4 INTERNAL0 | bits 31:0 of the register | bits 31:0 |
+| 5 INTERNAL1 | bits 35:32 from data bits 3:0, the rest kept | bits 35:32 in data bits 3:0 |
+| 3, 6, 7 | ignored | 0 |
+
+INTERNAL0 then INTERNAL1 is how the kernel saves and restores the 64 data
+registers on a context switch (`cgsix.c`): the pair is exact both ways.
+
+### 6.3 A point
+
+An X write to an indexed port runs, in order:
+
+1. **MV** (always). The input is (x, y, z or 0, w or 1), z and w as the
+   port wrote them for this point. Column c (c ≤ J) of the matrix starts at
+   DATA[base + rows·c], rows 3 (x, y, w) or 4 (x, y, z, w). DATA04+c is the
+   input times column c; for a relative port, DATA04+c (the previous
+   result) takes the place of the last row's element.
+2. **Clip check** (CLIPCHECK bit 24). w is DATA07 if J = 3, otherwise the
+   port's W (1 if none); its sign is the sign of the input W. Each axis x, y
+   and, if J ≥ 2, z, is compared with ±w under the LE/HE selects (manual
+   3.3); the last point's LT/GT and the accumulated bits are updated.
+   The summary in CLIPCHECK 30:28 reads HIDDEN (bit 30) if some axis has
+   accumulated bits, none of them IN, and not both LT and GT; otherwise
+   INTERSECT (bit 29) if any axis has LT, GT or BACK; otherwise VISIBLE
+   (bit 28).
+3. **Divide** (MV.DIV): x/w, y/w and, with a 3D VDC, z/w, w as in 2.
+4. **VDC** (VDC_EN or DIV): DATA08+a = v_a · VDC[2a] + VDC[2a + 1], for
+   x, y and, if K = 1, z, where v is the divide's result, or DATA04+a.
+5. **Autoload** (MV.AUTOLOAD): z (if there is one), then y, then x, each
+   converted to INT as in 6.2, are written to the FBC's **absolute** port of
+   the same object (`0x800 + 0x40·object + 4·axis`), with clip codes for
+   FBC.CLIPCHECK: 0 inside, 1 LT, 2 GT, 3 both, all 0 when the clip check
+   is off. The values come from the VDC when VDC_EN or DIV is set,
+   otherwise from DATA04-06 (z if J ≥ 2, y if J ≥ 1).
+
+Host X and Y writes to the FBC's own indexed ports leave the FBC's clip
+codes alone; a host Z write sets the Z codes of the vertices it loads to 0.
+
+### 6.4 COMMAND
+
+A write to `0x010 + 4·(s − 1)` (s = 1 to 4, the stride) computes
+
+C[j] = Σᵢ (±A[a + s·i]) · B[b + m·j + i], written to DATA[c + s·j],
+
+for i < m and j < n, with m − 1 in bits 31:30, n − 1 in 29:28, the bases
+a, b, c in 21:16, 13:8 and 5:0, and bit 27 − i negating A's i-th element
+(manual ch. 5). So A and C are rows of a matrix stored by columns, as the
+MV matrix is, and B is stored by columns too. sundiag builds its view matrix
+this way (stride 4, `0xf0302010 + k·0x10001`). Products and sums are rounded
+one at a time, in that order.
+
+### 6.5 Bus and timing
+
+The TEC does one operation at a time through one arithmetic unit
+(`gxe_tec_fpu.sv`): from start to result, 8 clocks a multiply, 7 an add,
+37 a divide.
+While a point or COMMAND runs, **every FBC and TEC access waits**, with RTY
+after `RTY_CLKS` like any other wait. So a read after a point sees its
+result, and the FBC sees autoloaded vertices before the next host access.
+Measured on the bench (`perf_tec_points`, host accesses included): about
+330 clocks per sundiag point (4×4 MV, 2D VDC, two INT reads) and 480 for a
+4×4 point with clip check, divide, 3D VDC and autoload.
+
+CLIPCHECK.EXCEPTION also shows in FBC STATUS as TEC_EXCEPTION, which makes
+DRAWSTATUS an exception (software draws the object).
+

@@ -20,6 +20,7 @@ module tb_top #(
     parameter bit HAS_SYS_REGS = 1'b1,
     parameter bit HAS_POLY     = 1'b1,
     parameter bit DBUF         = 1'b0,
+    parameter bit HAS_TEC_XFORM = 1'b0,
     parameter int RTY_CLKS     = 0,
     parameter int UNIT_CLKS    = 1
 ) (
@@ -111,7 +112,8 @@ module tb_top #(
 
   gxe_top #(
       .MEM_DW(MEM_DW), .LITEDRAM(LITEDRAM), .VRAM_LOG2(VRAM_LOG2), .CHUNK(CHUNK),
-      .HAS_SYS_REGS(HAS_SYS_REGS), .HAS_POLY(HAS_POLY), .DBUF(DBUF), .RTY_CLKS(RTY_CLKS),
+      .HAS_SYS_REGS(HAS_SYS_REGS), .HAS_POLY(HAS_POLY), .DBUF(DBUF), .HAS_TEC_XFORM(HAS_TEC_XFORM),
+      .RTY_CLKS(RTY_CLKS),
       .UNIT_CLKS(UNIT_CLKS)
   ) dut (
       .clk_i(clk), .rst_i(rst),

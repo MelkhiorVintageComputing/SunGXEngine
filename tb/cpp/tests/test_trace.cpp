@@ -89,6 +89,10 @@ struct Replay {
   u64 max_wait_ps = 0;
   int max_wait_line = 0;
   size_t long_waits = 0;   // accesses that waited more than 10 us
+  // HAS_TEC_XFORM: the line of the first TEC autoload.  QEMU's TEC does not
+  // transform, so from there on its FBC holds other vertices than the GX
+  // (and the DUT): only the model is compared (doc/errata.md #16).
+  int diverged = 0;
 
   void timed(const Access& a, u64 t0) {
     const u64 w = env.sim().time_ps() - t0;
@@ -151,6 +155,11 @@ struct Replay {
       const u64 t0 = env.sim().time_ps();
       if (a.blk == "fbc") {
         if (a.write) {
+          if (env.tec_xform() && !diverged && word >= 0x1800 && word < 0x1e00 && !(word & 0x2c) &&
+              (ref.read(0x1000 + GX_TEC_MV_MATRIX) & GX_TEC_MV_MATRIX_AUTOLOAD_FIELD)) {
+            diverged = a.line;
+            logf("line %d: the first TEC autoload; QEMU compared no further", a.line);
+          }
           fbc.write32(word, a.val, sel);
           if (fbc.last_timeout()) fail(a, "write timed out");
           timed(a, t0);
@@ -181,6 +190,9 @@ struct Replay {
         uint32_t mq = m;
         if (!env.has_poly() && word == GX_FBC_STATUS)
           mq &= ~(GX_FBC_STATUS_DRAW_HARDWARE_FIELD | GX_FBC_STATUS_DRAW_SOFTWARE_FIELD);
+        // QEMU's TEC only stores: with HAS_TEC_XFORM, what the TEC computed
+        // (data, CLIPCHECK) is the model's to check.
+        if (env.tec_xform() && (word >= 0x1000 || diverged)) mq = 0;
         if ((v & mq) != (a.val & mq))
           fail(a, "DUT " + hex(v) + ", QEMU " + hex(a.val));
         else if ((v & m) != (e & m))

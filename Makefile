@@ -9,6 +9,7 @@
 #   make test MEM_DW=128 VRAM_LOG2=22
 #   make test MEM_PORT=litedram   the VRAM over a LiteDRAM native port
 #   make test DBUF=1 VRAM_LOG2=21  two buffers (each half the VRAM)
+#   make test HAS_TEC_XFORM=1      the TEC transform pipeline
 #   make test-all     every configuration in TEST_ALL
 #   make wave T=...   run with tracing -> build/waves/<test>.vcd
 #   make list         list the registered tests
@@ -35,6 +36,7 @@ CHUNK        ?= 32
 HAS_SYS_REGS ?= 1
 HAS_POLY     ?= 1
 DBUF         ?= 0
+HAS_TEC_XFORM ?= 0
 RTY_CLKS     ?= 0
 MEM_PORT     ?= wishbone
 ifeq ($(filter $(MEM_PORT),wishbone litedram),)
@@ -52,7 +54,7 @@ GX_DOC := Inputs/doc/SunGX_Analysis/generated
 
 TOP    := tb_top
 BUILD  := build
-CFG    := dw$(MEM_DW)_v$(VRAM_LOG2)$(if $(filter-out 32,$(CHUNK)),_c$(CHUNK))$(if $(filter 0,$(HAS_SYS_REGS)),_nosys)$(if $(filter 0,$(HAS_POLY)),_nopoly)$(if $(filter-out 0,$(RTY_CLKS)),_rty$(RTY_CLKS))$(if $(filter 1,$(LITEDRAM)),_ldr)$(if $(filter 1,$(DBUF)),_dbuf)
+CFG    := dw$(MEM_DW)_v$(VRAM_LOG2)$(if $(filter-out 32,$(CHUNK)),_c$(CHUNK))$(if $(filter 0,$(HAS_SYS_REGS)),_nosys)$(if $(filter 0,$(HAS_POLY)),_nopoly)$(if $(filter-out 0,$(RTY_CLKS)),_rty$(RTY_CLKS))$(if $(filter 1,$(LITEDRAM)),_ldr)$(if $(filter 1,$(DBUF)),_dbuf)$(if $(filter 1,$(HAS_TEC_XFORM)),_tec)
 OBJDIR := $(BUILD)/obj_dir_$(CFG)
 BIN    := $(OBJDIR)/gxe_tb
 LAYOUT := $(BUILD)/gx_layout.csv
@@ -62,6 +64,8 @@ TB_CPP  := tb/cpp
 
 RTL    := $(RTL_DIR)/gxe_pkg.sv \
           $(RTL_DIR)/gxe_fifo.sv \
+          $(RTL_DIR)/gxe_tec_fpu.sv \
+          $(RTL_DIR)/gxe_tec.sv \
           $(RTL_DIR)/gxe_fbc.sv \
           $(RTL_DIR)/gxe_sys.sv \
           $(RTL_DIR)/gxe_edge.sv \
@@ -73,7 +77,7 @@ TB_SV  := tb/sv/tb_top.sv
 CPP_SRCS := $(wildcard $(TB_CPP)/*.cpp) $(wildcard $(TB_CPP)/tests/*.cpp)
 CPP_HDRS := $(wildcard $(TB_CPP)/*.h)
 
-SYNTH_TOPS    := gxe_fifo gxe_fbc gxe_sys gxe_edge
+SYNTH_TOPS    := gxe_fifo gxe_tec gxe_fbc gxe_sys gxe_edge
 SYNTH_TOPS_DW := gxe_engine gxe_wbm gxe_litedram gxe_top
 
 T     ?=
@@ -81,10 +85,10 @@ FLAGS ?=
 
 GEN := -GMEM_DW=$(MEM_DW) -GVRAM_LOG2=$(VRAM_LOG2) -GCHUNK=$(CHUNK) \
        -GHAS_SYS_REGS=1\'b$(HAS_SYS_REGS) -GHAS_POLY=1\'b$(HAS_POLY) -GRTY_CLKS=$(RTY_CLKS) \
-       -GLITEDRAM=1\'b$(LITEDRAM) -GDBUF=1\'b$(DBUF)
+       -GLITEDRAM=1\'b$(LITEDRAM) -GDBUF=1\'b$(DBUF) -GHAS_TEC_XFORM=1\'b$(HAS_TEC_XFORM)
 VFLAGS := --cc --exe --build --trace -Wall \
           --top-module $(TOP) $(GEN) -Mdir $(OBJDIR) -o gxe_tb \
-          -CFLAGS "-I$(CURDIR)/$(TB_CPP) -I$(CURDIR)/$(GX_DOC) -DMEM_DW=$(MEM_DW) -DVRAM_LOG2=$(VRAM_LOG2) -DCHUNK=$(CHUNK) -DHAS_SYS_REGS=$(HAS_SYS_REGS) -DHAS_POLY=$(HAS_POLY) -DRTY_CLKS=$(RTY_CLKS) -DLITEDRAM=$(LITEDRAM) -DDBUF=$(DBUF) -DGXE_LAYOUT='\"$(CURDIR)/$(LAYOUT)\"' -DGXE_TRACES='\"$(CURDIR)/work/traces\"' -O2 -std=c++14 -Wall -Wno-unused-parameter"
+          -CFLAGS "-I$(CURDIR)/$(TB_CPP) -I$(CURDIR)/$(GX_DOC) -DMEM_DW=$(MEM_DW) -DVRAM_LOG2=$(VRAM_LOG2) -DCHUNK=$(CHUNK) -DHAS_SYS_REGS=$(HAS_SYS_REGS) -DHAS_POLY=$(HAS_POLY) -DRTY_CLKS=$(RTY_CLKS) -DLITEDRAM=$(LITEDRAM) -DDBUF=$(DBUF) -DHAS_TEC_XFORM=$(HAS_TEC_XFORM) -DGXE_LAYOUT='\"$(CURDIR)/$(LAYOUT)\"' -DGXE_TRACES='\"$(CURDIR)/work/traces\"' -O2 -std=c++14 -Wall -Wno-unused-parameter"
 
 .PHONY: all test test-all wave lint lint-icarus synth list clean qemu traces litex-probe cosim ooc
 
@@ -101,20 +105,21 @@ $(BIN): $(RTL) $(TB_SV) $(CPP_SRCS) $(CPP_HDRS) Makefile
 test: $(BIN) $(LAYOUT)
 	$(BIN) $(FLAGS) $(T)
 
-# MEM_DW:VRAM_LOG2:CHUNK:HAS_SYS_REGS:HAS_POLY:RTY_CLKS:MEM_PORT (w or l):DBUF
-TEST_ALL := 64:20:32:1:1:0:w:0 128:20:32:1:1:0:w:0 64:22:32:1:1:0:w:0 128:21:16:1:1:0:w:0 \
-            128:20:32:0:1:0:w:0 64:20:8:1:1:0:w:0 64:20:32:1:1:40:w:0 64:20:32:1:0:0:w:0 \
-            128:20:32:0:0:40:w:0 64:20:32:1:1:0:l:0 128:22:32:1:1:0:l:0 128:20:32:0:1:0:l:0 \
-            64:20:8:1:0:40:l:0 64:21:32:1:1:0:w:1 128:22:8:0:1:0:l:1 128:21:32:1:0:0:w:1
+# MEM_DW:VRAM_LOG2:CHUNK:HAS_SYS_REGS:HAS_POLY:RTY_CLKS:MEM_PORT (w or l):DBUF:HAS_TEC_XFORM
+TEST_ALL := 64:20:32:1:1:0:w:0:0 128:20:32:1:1:0:w:0:0 64:22:32:1:1:0:w:0:0 128:21:16:1:1:0:w:0:0 \
+            128:20:32:0:1:0:w:0:0 64:20:8:1:1:0:w:0:0 64:20:32:1:1:40:w:0:0 64:20:32:1:0:0:w:0:0 \
+            128:20:32:0:0:40:w:0:0 64:20:32:1:1:0:l:0:0 128:22:32:1:1:0:l:0:0 128:20:32:0:1:0:l:0:0 \
+            64:20:8:1:0:40:l:0:0 64:21:32:1:1:0:w:1:0 128:22:8:0:1:0:l:1:0 128:21:32:1:0:0:w:1:0 \
+            64:20:32:1:1:0:w:0:1 128:21:16:0:1:40:l:1:1 64:20:8:1:0:0:w:0:1
 
 test-all:
 	@mkdir -p $(BUILD); for c in $(TEST_ALL); do \
-	  IFS=: read dw v ch sys poly rty port db <<< "$$c"; \
+	  IFS=: read dw v ch sys poly rty port db tx <<< "$$c"; \
 	  mp=$$([ "$$port" = l ] && echo litedram || echo wishbone); \
-	  log=$(BUILD)/test-dw$${dw}_v$${v}_c$${ch}_s$${sys}_p$${poly}_r$${rty}_$${port}_d$${db}.log; \
-	  printf '%-99s ' "MEM_DW=$$dw VRAM_LOG2=$$v CHUNK=$$ch HAS_SYS_REGS=$$sys HAS_POLY=$$poly RTY_CLKS=$$rty MEM_PORT=$$mp DBUF=$$db"; \
+	  log=$(BUILD)/test-dw$${dw}_v$${v}_c$${ch}_s$${sys}_p$${poly}_r$${rty}_$${port}_d$${db}_t$${tx}.log; \
+	  printf '%-99s ' "MEM_DW=$$dw VRAM_LOG2=$$v CHUNK=$$ch HAS_SYS_REGS=$$sys HAS_POLY=$$poly RTY_CLKS=$$rty MEM_PORT=$$mp DBUF=$$db HAS_TEC_XFORM=$$tx"; \
 	  if $(MAKE) --no-print-directory test MEM_DW=$$dw VRAM_LOG2=$$v CHUNK=$$ch \
-	       HAS_SYS_REGS=$$sys HAS_POLY=$$poly RTY_CLKS=$$rty MEM_PORT=$$mp DBUF=$$db \
+	       HAS_SYS_REGS=$$sys HAS_POLY=$$poly RTY_CLKS=$$rty MEM_PORT=$$mp DBUF=$$db HAS_TEC_XFORM=$$tx \
 	       FLAGS="$(FLAGS) --no-colour" T="$(T)" > $$log 2>&1; then \
 	    tail -n 1 $$log; \
 	  else \
@@ -131,7 +136,7 @@ list: $(BIN)
 
 lint:
 	@for dw in 64 128; do for v in 20 22; do for ch in 8 32; do for sys in 0 1; do \
-	  g="-GMEM_DW=$$dw -GVRAM_LOG2=$$v -GCHUNK=$$ch -GHAS_SYS_REGS=1'b$$sys -GRTY_CLKS=$$((sys * 40)) -GHAS_POLY=1'b$$((ch / 32)) -GLITEDRAM=1'b$$((v / 22)) -GDBUF=1'b$$(((dw / 64 + ch / 8) % 2))"; \
+	  g="-GMEM_DW=$$dw -GVRAM_LOG2=$$v -GCHUNK=$$ch -GHAS_SYS_REGS=1'b$$sys -GRTY_CLKS=$$((sys * 40)) -GHAS_POLY=1'b$$((ch / 32)) -GLITEDRAM=1'b$$((v / 22)) -GDBUF=1'b$$(((dw / 64 + ch / 8) % 2)) -GHAS_TEC_XFORM=1'b$$(((v / 22 + sys) % 2))"; \
 	  $(VERILATOR) --lint-only -Wall $$g --top-module gxe_top $(RTL) || exit 1; \
 	  $(VERILATOR) --lint-only -Wall $$g --top-module $(TOP) $(RTL) $(TB_SV) || exit 1; \
 	done; done; done; done
@@ -162,6 +167,10 @@ synth:
 	  if $(YOSYS) -q -p "read_verilog -sv $(RTL); chparam -set MEM_DW $$dw -set VRAM_LOG2 22 -set DBUF 1 gxe_top; hierarchy -check -top gxe_top; proc; opt" \
 	       > $(BUILD)/synth-gxe_top-$$dw-dbuf.log 2>&1; then echo "elaborates (DBUF=1)"; \
 	  else echo "FAILED"; cat $(BUILD)/synth-gxe_top-$$dw-dbuf.log; exit 1; fi; \
+	  printf '%-16s MEM_DW=%-4s ' gxe_top "$$dw"; \
+	  if $(YOSYS) -q -p "read_verilog -sv $(RTL); chparam -set MEM_DW $$dw -set HAS_TEC_XFORM 1 gxe_top; hierarchy -check -top gxe_top; proc; opt" \
+	       > $(BUILD)/synth-gxe_top-$$dw-tec.log 2>&1; then echo "elaborates (HAS_TEC_XFORM=1)"; \
+	  else echo "FAILED"; cat $(BUILD)/synth-gxe_top-$$dw-tec.log; exit 1; fi; \
 	done
 
 # QEMU with the cg6 model, under work/ (scripts/setup-qemu.sh), and the

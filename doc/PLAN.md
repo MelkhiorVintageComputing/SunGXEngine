@@ -490,6 +490,15 @@ reads it. `test-all` adds three single-chip configurations, 22 × 88 tests.
 116.0 MHz, 9,642 LUTs (+170 on M10's DBUF build); XC7A35T, 128 bits, no
 sys regs, 114.5 MHz, 10,269 LUTs (+112).
 
+M12's co-simulation: SunOS 4.1.4 on QEMU's SPARCstation 5 with the TurboGX+
+(`cosim/setup-ss5.sh`, unattended, about 3 minutes; `cosim/qemu-patches/0003`
+keeps OBP's NVRAM in a file). `ss5-cg6test` (sundiag's cg6 test with
+`dbuf.c`, 6.4 million accesses) and `ss5-openwin` (OpenWindows 3) give
+screens and VRAM identical to QEMU's, the RTL as `FBC_REV = 11`, 4 MiB; with
+`DBUF = 1`, RTL only, cg6test passes with its buffer-1 tests and 100 flips.
+The kernel's context save found one more storage difference in the TEC's
+DATA registers (errata #16).
+
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.
 

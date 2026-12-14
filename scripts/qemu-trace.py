@@ -6,19 +6,21 @@
 #
 #   qemu-trace.py OUT_PREFIX [--keys "kb\n?\n"] [--settle 3] [--timeout 120]
 #                 [--disk IMG] [--mem 24M] [--no-trace] [--card p4|tgx|tgxplus]
+#                 [--disk-target N] [--nvram FILE]
 #
 # --card tgx / tgxplus: a SPARCstation 5 (Inputs/OS/ss5.bin) with an SBus
 # TurboGX (1 MiB, PROM 501-2325) or TurboGX+ (4 MiB, 501-2253) instead, its
 # own FCode PROM from Inputs/OS (cosim/qemu-patches/0002).  The trace then
 # has alt and dhc accesses too, and the .vram is the card's whole VRAM.
+# --nvram gives its OBP the NVRAM cosim/setup-ss5.sh saved (qemu-patches/0003).
 #
 # Boots PROM 3.0.1 headless with the cg6 trace events on, waits until the card
 # has been quiet for --settle seconds, optionally types --keys on QEMU's
 # keyboard (waiting for quiet after each line), then saves:
 #
 # A line of --keys may start with "@N " to wait for N seconds of quiet after
-# it instead of --settle.  --disk boots with a SCSI disk at target 0, which
-# QEMU's -snapshot keeps unchanged.  --no-trace saves no .trace (long runs).
+# it instead of --settle.  --disk boots with a SCSI disk at target 0 (or
+# --disk-target), which QEMU's -snapshot keeps unchanged.  --no-trace saves no .trace (long runs).
 #
 # A line starting with "!" is a mouse step instead of text: "!move DX DY"
 # (relative, in steps of at most 4 pixels, each sent only once the guest has
@@ -212,6 +214,8 @@ def main():
     ap.add_argument("--settle", type=float, default=3.0)
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--disk", help="SCSI disk image, target 0, kept unchanged")
+    ap.add_argument("--disk-target", type=int, default=0, help="its SCSI target")
+    ap.add_argument("--nvram", help="SPARCstation 5: OBP's NVRAM, as cosim/setup-ss5.sh saves it")
     ap.add_argument("--mem", help="default 4M (Sun-3), 32M (SPARCstation 5)")
     ap.add_argument("--card", default="p4", choices=["p4"] + sorted(CARDS))
     ap.add_argument("--serial-log", help="the first serial port into this file")
@@ -234,7 +238,8 @@ def main():
     else:
         c = CARDS[a.card]
         vram_base, vram_size = SS5_SLOT + VRAM_OFF, c["vram"] << 20
-        cmd = [SPARC, "-M", "SS-5", "-m", a.mem or "32M", "-bios", SS5_PROM, "-vga", "cg6",
+        machine = "SS-5" + (f",nvram={a.nvram}" if a.nvram else "")
+        cmd = [SPARC, "-M", machine, "-m", a.mem or "32M", "-bios", SS5_PROM, "-vga", "cg6",
                "-global", f"cg6.romfile={os.path.join(OS_DIR, c['rom'])}",
                "-global", f"cg6.vram-size={c['vram']}",
                "-global", f"cg6.fhc-id={c['fhc_id']:#x}",
@@ -242,7 +247,8 @@ def main():
     cmd[cmd.index("-serial") + 1] = f"file:{a.serial_log}" if a.serial_log else "null"
     cmd += common
     if a.disk:
-        cmd += ["-drive", f"file={a.disk},format=raw", "-snapshot"]
+        where = f",if=scsi,bus=0,unit={a.disk_target}" if a.disk_target else ""
+        cmd += ["-drive", f"file={a.disk}{where},format=raw", "-snapshot"]
     cmd += a.qemu_arg
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
     try:

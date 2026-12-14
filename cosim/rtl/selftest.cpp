@@ -57,13 +57,20 @@ void sym(void* h, const char* name, T* out) {
 }
 
 constexpr uint32_t kTiming = GX_FBC_STATUS_BUSY_FIELD | GX_FBC_STATUS_FULL_FIELD;
-constexpr uint32_t kConfig = 0x60100800;   // FBID 0x60, REV 1, RES 1152
-constexpr uint32_t kVram = 1u << 20;
+#ifndef FBC_REV
+#define FBC_REV 1
+#endif
+#ifndef DBUF
+#define DBUF 0
+#endif
+// FBID 0x60, the build's REV, 1152 wide (RES 01 = width 010 when single-chip)
+constexpr uint32_t kConfig = 0x60000800u | uint32_t(FBC_REV) << 20;
+constexpr uint32_t kVram = 1u << VRAM_LOG2;
 
 struct Pair {
   Lib& L;
   GxeRtl* r;
-  RefGx ref{20};
+  RefGx ref{VRAM_LOG2};
   void w(uint32_t off, uint32_t v) {
     L.write(r, off, v, 4);
     ref.write(off, v);
@@ -172,6 +179,10 @@ void dirty_and_swap(Pair& p, uint8_t* vram) {
 void prom_trace(Lib& L, const std::string& dir) {
   std::ifstream f(dir + "/prom301.trace");
   std::ifstream vf(dir + "/prom301.vram", std::ios::binary);
+  if (FBC_REV >= 5 || VRAM_LOG2 != 20) {
+    printf("PROM trace: a Sun-3 GX's (FBC_REV 1, 1 MiB), skipped\n");
+    return;
+  }
   if (!f || !vf) {
     printf("PROM trace: none in %s, skipped\n", dir.c_str());
     return;
@@ -228,6 +239,8 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> vram(kVram);
   Pair p{L, L.make(vram.data(), kVram, kConfig)};
   p.ref.config = kConfig;
+  p.ref.single_chip = FBC_REV >= 5;
+  p.ref.dbuf = DBUF != 0;
   p.ref.has_poly = HAS_POLY != 0;
   random_traffic(p, vram.data());
   dirty_and_swap(p, vram.data());

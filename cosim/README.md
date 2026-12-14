@@ -62,6 +62,69 @@ trace lines after which the model's pixel (x, y) changed. `trace_openwin`
 replays that trace into the RTL and the model; it skips if the trace is
 absent.
 
+## The SPARCstation 5 and its TurboGX+
+
+The single-chip GX (`FBC_REV` 11, 4 MiB) runs in QEMU's SPARCstation 5,
+with Sun's OBP 2.15 (`Inputs/OS/ss5.bin`), the TurboGX+ FCode PROM
+(`SUNW,501-2253.bin`) and SunOS 4.1.4 (Solaris 1.1.2) installed from
+`Inputs/OS/Solaris1_1_2.iso`. None of these are committed.
+
+```sh
+make qemu                                   # with cosim/qemu-patches 0001-0003
+cosim/setup-ss5.sh                          # once, about 3 minutes: work/ss5
+make -C cosim/rtl check FBC_REV=11 VRAM_LOG2=22
+cosim/run-cosim.py ss5-cg6test ss5-openwin
+```
+
+| Workload | What | FBC/TEC accesses |
+|---|---|--:|
+| `ss5-cg6test` | sundiag's cg6 test on `/dev/cgsix0`; with 4 MiB and hardware double buffering it also runs `dbuf.c` (buffer 1, 100 flips); ends with `cg6test status 0` | 6,379,027 |
+| `ss5-openwin` | OpenWindows 3: xnews, olwm, the console cmdtool, the File Manager; then `ls -l /etc /usr/bin` scrolls the console cmdtool | 354,759 |
+
+`setup-ss5.sh` does what suninstall would, from the miniroot's shell,
+through `ss5-console.py`, which drives QEMU through a serial port as an
+expect script would (`REGEX=>TEXT` steps; see its header). It saves two
+NVRAMs as well: QEMU's is not in OBP's format, so OBP would otherwise start
+from its defaults every time. `qemu-patches/0003` loads one
+(`-M SS-5,nvram=FILE`). `nvram.bin` puts the console on ttya (the install);
+`nvram-gx.bin` gives it to the GX's keyboard and screen, as xnews needs
+(`/dev/kbd`, `/dev/fb`). The ss5 workloads use the second and drive a root
+shell on ttyb, where the install enabled a login.
+
+Two traps on the way. SunOS 4.1.4 expects 512-byte CD blocks
+(`scsi-cd,physical_block_size=512`; otherwise "data_ovr"). And it spins
+in `rc.boot` (before "le0: AUI Ethernet") unless OBP has first tried a
+network boot, as its defaults do; so both NVRAMs boot from `net disk`.
+That network boot fails at once (QEMU's LANCE fails OBP's loopback test),
+and OBP goes on to the disk.
+
+The console text is no workload here: the TurboGX PROM and the kernel
+draw it into VRAM themselves (errata #25). Nor is the screen settling a
+sign that a step is done: the guest writes VRAM directly, and the RTL's
+slower accesses change the pace. So the steps wait for the guest (a prompt,
+or `/.openwin-init` writing to ttyb), and `^quiet N` waits for N seconds of
+still VRAM only at the end. OW3's Help Viewer is left out: it renders its
+page through Display PostScript at its own pace, and two QEMU runs end with
+different pages.
+
+Reads that differ, and why (`KNOWN_SS5` and the TEC rule in `run-cosim.py`):
+MISC's buffer fields, which are dbuf.c's in the engine and the 1988 ones in
+QEMU (errata #22); and in `ss5-cg6test` the kernel's context save reading
+TEC DATA registers through VDC INTERNAL1, whose second words the engine
+keeps apart (0 when never written) and QEMU does not (errata #16).
+
+`--rtl-only ss5-cg6test` runs the RTL alone and judges by cg6test's status,
+for builds QEMU cannot match: with `DBUF=1` the engine has two buffers where
+QEMU's GX has one.
+
+Results (2026-12-14, MEM_DW = 64): both workloads identical in screen and
+VRAM, with no reads differing but those above. `ss5-cg6test` takes 61.4
+million clocks, `ss5-openwin` 11.2 million; the longest access is 270,907
+clocks. With `DBUF=1` (RTL only), cg6test ends with status 0 after
+`dbuf.c`'s tests in buffer 1 and its 100 flips (MISC bit 24, flip pending,
+read 310,775 times while it waits for the vertical blanks); 97.8 million
+clocks, longest access 441,358.
+
 ## How it fits together
 
 - `qemu-patches/0001-*.patch` (GPL-2.0-or-later, like the file it changes):
@@ -69,6 +132,13 @@ absent.
   access to the RTL. It also passes on FHC.CONFIG and one vertical blank per
   frame, and marks what the RTL drew for the display. DAC, FHC and THC stay
   QEMU's, as they do on SBusFPGA. The patch carries a copy of `gxe_rtl.h`.
+- `qemu-patches/0002-*.patch`: the GX as an SBus card in QEMU's sun4m
+  machines (`-vga cg6`, its FCode PROM, VRAM size and FHC ID), and the
+  single-chip THC registers. `0003`: `-M SS-5,nvram=FILE`, OBP's NVRAM
+  from a file.
+- `ss5-console.py` drives a SPARCstation 5 through ttya or ttyb;
+  `setup-ss5.sh` uses it to install SunOS 4.1.4, `run-cosim.py` for the
+  ss5 workloads.
 - `rtl/gxe_rtl.h` (MIT) is the C ABI, version-checked at load.
   `rtl/gxe_rtl.cpp` is `tb/sv/tb_top.sv` with the testbench's kernel and
   Wishbone models, over QEMU's VRAM. An access runs until it completes and
@@ -93,7 +163,8 @@ Environment, for QEMU:
 `HAS_POLY=0` the engine without the rasteriser. `HAS_TEC_XFORM=1` builds the
 engine whose TEC transforms: QEMU's only stores, so TEC data reads, and
 whatever xnews draws from them, then differ by design (doc/errata.md #16).
-The library is rebuilt whenever the configuration changes.
+`FBC_REV=11 VRAM_LOG2=22` builds the SPARCstation 5's TurboGX+ (`DBUF` stays 0:
+QEMU's GX has one buffer). The library is rebuilt whenever the configuration changes.
 
 ## Results (2026-12-13)
 

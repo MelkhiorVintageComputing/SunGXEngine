@@ -10,9 +10,13 @@
 #
 # The SunOS workloads boot work/sunos/disks/sunos411.img (see
 # cosim/README.md for how it is made); QEMU's -snapshot keeps it unchanged.
+# The ss5-* ones are a SPARCstation 5 with a TurboGX+ (FBC_REV 11, 4 MiB)
+# running SunOS 4.1.4 from work/ss5 (cosim/setup-ss5.sh), driven through a
+# shell on ttyb by cosim/ss5-console.py.
 #
-# Needs make qemu (which applies cosim/qemu-patches) and
-# make -C cosim/rtl.  Results in work/runs/<workload>-{ref,rtl}.*
+# Needs make qemu (which applies cosim/qemu-patches) and make -C cosim/rtl
+# (FBC_REV=11 VRAM_LOG2=22 for ss5-*).  Results in
+# work/runs/<workload>-{ref,rtl}.*
 
 import argparse
 import filecmp
@@ -71,9 +75,44 @@ WORKLOADS = {
 }
 DEFAULT = ["boot", "scroll"]
 
+# SPARCstation 5 workloads: ss5-console.py steps, and what ends the run (None:
+# the last step).  The console is the GX's; root logs in on ttyb, whose
+# shell is csh.
+CON = os.path.join(ROOT, "cosim/ss5-console.py")
+SS5_DISK = os.path.join(ROOT, "work/ss5/sunos414.img")
+SS5_NVRAM = os.path.join(ROOT, "work/ss5/nvram-gx.bin")
+SS5_LOGIN = ["login: =>root"]
+SS5 = {
+    # sundiag's cg6 test on /dev/cgsix0, then (4 MiB, hardware double
+    # buffering) dbuf.c's tests in buffer 1 and 100 flips
+    "ss5-cg6test": (SS5_LOGIN + ["ss5qemu# =>/usr/diag/sundiag/cg6test v; echo cg6test status $status"],
+                    r"cg6test status \d+"),
+    # OpenWindows 3: xnews, olwm, the console cmdtool and the File Manager
+    # (OW3's openwin-init without its Help Viewer, which renders its page
+    # through Display PostScript at its own pace).  The init file tells ttyb
+    # once its tools are up (toolwait); then a third cmdtool lists /etc and
+    # /usr/bin (its own: whether the console's has taken the console yet is
+    # a matter of timing), and the run ends once the VRAM has been still for
+    # 20 s
+    "ss5-openwin": (SS5_LOGIN + ["ss5qemu# =>setenv OPENWINHOME /usr/openwin; "
+                                 "grep -v helpviewer $OPENWINHOME/lib/openwin-init > /.openwin-init",
+                                 "ss5qemu# =>echo 'echo owready > /dev/ttyb' >> /.openwin-init; "
+                                 "chmod +x /.openwin-init",
+                                 "ss5qemu# =>$OPENWINHOME/bin/openwin >& /tmp/ow.log &",
+                                 r"owready\r?\n=>^quiet 10",
+                                 "=>setenv DISPLAY :0; $OPENWINHOME/bin/cmdtool -Wp 600 120 -Ws 540 640 "
+                                 "/bin/sh -c 'ls -l /etc /usr/bin; echo listed > /dev/ttyb; exec sleep 9999' &",
+                                 r"listed\r?\n=>^quiet 20"], None),
+}
+
 # Differences known and explained (doc/errata.md), as (register, bits).
 KNOWN = {
     (0x010, 0x00000018): "errata #7: STATUS DRAW_HW/SW for leftover vertices (HAS_POLY=0)",
+}
+# On the SPARCstation 5, as (register, bits that may differ): QEMU's MISC has
+# the 1988 buffer fields, the engine dbuf.c's (FBC_REV >= 5)
+KNOWN_SS5 = {
+    0x004: (0x03c07f80, "errata #22: the single-chip MISC buffer fields"),
 }
 
 
@@ -84,8 +123,14 @@ def run(name, rtl):
     if rtl:
         env["GXE_RTL"] = LIB
         env["GXE_RTL_CHECK"] = "1"
-    p = subprocess.run([sys.executable, TRACE, out, "--timeout", "1800"] + WORKLOADS[name],
-                       env=env, capture_output=True, text=True)
+    if name in SS5:
+        steps, until = SS5[name]
+        cmd = [sys.executable, CON, "-t", "3600", "--gx", "--port", "ttyb", "--nvram", SS5_NVRAM,
+               "--save", out] + (["-u", until] if until else []) + [out + ".console"] + steps + [
+               "--", "-drive", f"file={SS5_DISK},if=scsi,bus=0,unit=3,format=raw", "-snapshot"]
+    else:
+        cmd = [sys.executable, TRACE, out, "--timeout", "1800"] + WORKLOADS[name]
+    p = subprocess.run(cmd, env=env, capture_output=True, text=True)
     if p.returncode:
         sys.exit(f"{name}: QEMU run failed:\n{p.stdout}{p.stderr}")
     return out, p.stderr
@@ -111,16 +156,33 @@ def cursor_only(a, b):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("workloads", nargs="*", metavar="WORKLOAD", help=" ".join(WORKLOADS))
+    ap.add_argument("workloads", nargs="*", metavar="WORKLOAD", help=" ".join(list(WORKLOADS) + list(SS5)))
+    ap.add_argument("--rtl-only", action="store_true",
+                    help="cg6test workloads: run the RTL only and judge by cg6test's status (a build "
+                         "QEMU cannot match, such as DBUF=1)")
     a = ap.parse_args()
+    if a.rtl_only and any(not w.endswith("cg6test") for w in a.workloads):
+        ap.error("--rtl-only is for the cg6test workloads, which check themselves")
     for w in a.workloads:
-        if w not in WORKLOADS:
+        if w not in WORKLOADS and w not in SS5:
             ap.error(f"unknown workload {w}")
     a.workloads = a.workloads or DEFAULT
-    if any(w not in ("boot", "scroll") for w in a.workloads) and not os.path.exists(DISK):
+    ss5 = {w in SS5 for w in a.workloads}
+    if len(ss5) > 1:
+        ap.error("the ss5-* workloads need another build of the library: run them on their own")
+    ss5 = ss5.pop()
+    if ss5 and not (os.path.exists(SS5_DISK) and os.path.exists(SS5_NVRAM)):
+        sys.exit(f"{SS5_DISK} missing: cosim/setup-ss5.sh")
+    if not ss5 and any(w not in ("boot", "scroll") for w in a.workloads) and not os.path.exists(DISK):
         sys.exit(f"{DISK} missing: see cosim/README.md")
     if not os.path.exists(LIB):
         sys.exit(f"{LIB} missing: make -C cosim/rtl")
+    with open(os.path.join(ROOT, "work/lib/libgxertl.cfg")) as f:
+        cfg = f.read().split()
+    want = ["v22", "r11"] if ss5 else ["v20", "r1"]
+    if not all(t in cfg for t in want):
+        sys.exit(f"{LIB} is built for {' '.join(cfg)}: make -C cosim/rtl "
+                 + ("FBC_REV=11 VRAM_LOG2=22" if ss5 else "FBC_REV=1 VRAM_LOG2=20"))
     hdr = os.path.join(ROOT, "work/qemu/hw/display/gxe_rtl.h")
     if not os.path.exists(hdr) or not filecmp.cmp(hdr, os.path.join(ROOT, "cosim/rtl/gxe_rtl.h"),
                                                   shallow=False):
@@ -128,6 +190,21 @@ def main():
     os.makedirs(RUNS, exist_ok=True)
     bad = 0
     for name in a.workloads:
+        if a.rtl_only:
+            rtl, log = run(name, True)
+            if "SunGXEngine RTL" not in log:
+                sys.exit(f"{name}: QEMU did not load the RTL:\n{log}")
+            with open(rtl + ".console", errors="replace") as f:
+                st = re.findall(r"cg6test status (\d+)", f.read().replace("\r", ""))
+            n = 0
+            for m in re.finditer(r"0x([0-9a-f]+) differs in 0x([0-9a-f]+), (\d+) times(.*)", log):
+                n += 1
+                print(f"  {name}: reads of 0x{int(m[1], 16):03x} differ in 0x{m[2]}, {m[3]} times{m[4]}")
+            summary = next(l for l in log.splitlines() if "SunGXEngine RTL:" in l)
+            print(f"{name}: RTL only ({' '.join(cfg)}), cg6test status {st[-1] if st else 'missing'}; "
+                  f"{n} kinds of read differ from QEMU's FBC; {summary.split(': ', 2)[-1]}")
+            bad += st[-1:] != ["0"]
+            continue
         ref, _ = run(name, False)
         rtl, log = run(name, True)
         if "SunGXEngine RTL" not in log:
@@ -138,6 +215,11 @@ def main():
         for m in re.finditer(r"0x([0-9a-f]+) differs in 0x([0-9a-f]+), (\d+) times(.*)", log):
             reg, bits, n = int(m[1], 16), int(m[2], 16), int(m[3])
             why = KNOWN.get((reg, bits))
+            if 0x1100 <= reg < 0x1200 and "first RTL 0x00000000," in m[4]:
+                why = ("errata #16: a TEC DATA register's other word (VDC INTERNAL1), never written, "
+                       "read by the kernel's context save")
+            if ss5 and reg in KNOWN_SS5 and not bits & ~KNOWN_SS5[reg][0]:
+                why = KNOWN_SS5[reg][1]
             print(f"  {name}: reads of 0x{reg:03x} differ in 0x{bits:08x}, {n} times: "
                   f"{why or 'UNEXPLAINED' + m[4]}")
             if not why:
@@ -145,6 +227,13 @@ def main():
         # The engine draws VRAM; the screen adds QEMU's palette and cursor.
         cursor = not same[".ppm"] and cursor_only(ref + ".ppm", rtl + ".ppm")
         ok = same[".vram"] and (same[".ppm"] or cursor) and not unexplained
+        if name == "ss5-cg6test":
+            for r in (ref, rtl):
+                with open(r + ".console", errors="replace") as f:
+                    st = re.findall(r"cg6test status (\d+)", f.read().replace("\r", ""))
+                if st[-1:] != ["0"]:
+                    print(f"  {name}: {os.path.basename(r)}: cg6test status {st[-1:] or 'missing'}")
+                    ok = False
         bad += not ok
         screen = "identical" if same[".ppm"] else (
             "identical but for the hardware cursor (QEMU's THC)" if cursor else "DIFFERS")

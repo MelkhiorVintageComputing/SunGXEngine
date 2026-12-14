@@ -1,0 +1,77 @@
+From dc49e5a53e8c302093051ceb22ab541ec52cdb50 Mon Sep 17 00:00:00 2001
+From: SunGXEngine <build@localhost>
+Date: Mon, 14 Dec 2026 14:23:07 +0100
+Subject: [PATCH] hw/sparc/sun4m: load OBP's NVRAM from a file
+
+-M <machine>,nvram=FILE loads the NVRAM below the IDPROM (0x1fd8 bytes)
+from FILE, over the OpenBIOS layout QEMU writes, so that Sun's own OBP
+finds its variables and their checksum as it left them (a pmemsave dump
+of the NVRAM, for example), instead of falling back to its defaults on
+every start: input from the keyboard, output on the screen, boot from
+the network.
+---
+ hw/sparc/sun4m.c | 34 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/hw/sparc/sun4m.c b/hw/sparc/sun4m.c
+index 12cbdb3fae..b043bb066d 100644
+--- a/hw/sparc/sun4m.c
++++ b/hw/sparc/sun4m.c
+@@ -144,6 +144,25 @@ static void fw_cfg_boot_set(void *opaque, const char *boot_device,
+     fw_cfg_modify_i16(opaque, FW_CFG_BOOT_DEVICE, boot_device[0]);
+ }
+ 
++/*
++ * -M <machine>,nvram=FILE: NVRAM contents below the IDPROM (0x1fd8), loaded
++ * over the OpenBIOS layout below, so that Sun's own OBP finds its variables
++ * (and their checksum) as it left them, for example in a dump taken with
++ * pmemsave.
++ */
++static char *sun4m_nvram_file;
++
++static char *sun4m_get_nvram(Object *obj, Error **errp)
++{
++    return g_strdup(sun4m_nvram_file);
++}
++
++static void sun4m_set_nvram(Object *obj, const char *value, Error **errp)
++{
++    g_free(sun4m_nvram_file);
++    sun4m_nvram_file = g_strdup(value);
++}
++
+ static void nvram_init(Nvram *nvram, uint8_t *macaddr,
+                        const char *cmdline, const char *boot_devices,
+                        ram_addr_t RAM_size, uint32_t kernel_size,
+@@ -166,6 +185,18 @@ static void nvram_init(Nvram *nvram, uint8_t *macaddr,
+     Sun_init_header((struct Sun_nvram *)&image[0x1fd8], macaddr,
+                     nvram_machine_id);
+ 
++    if (sun4m_nvram_file) {
++        g_autofree gchar *data = NULL;
++        gsize len;
++        g_autoptr(GError) err = NULL;
++
++        if (!g_file_get_contents(sun4m_nvram_file, &data, &len, &err)) {
++            error_report("nvram: %s", err->message);
++            exit(1);
++        }
++        memcpy(image, data, MIN(len, 0x1fd8));
++    }
++
+     for (i = 0; i < sizeof(image); i++) {
+         (k->write)(nvram, i, image[i]);
+     }
+@@ -1131,6 +1162,9 @@ static void sun4m_machine_class_init(ObjectClass *oc, const void *data)
+     mc->default_boot_order = "c";
+     mc->default_display = "tcx";
+     mc->default_ram_id = "sun4m.ram";
++    object_class_property_add_str(oc, "nvram", sun4m_get_nvram, sun4m_set_nvram);
++    object_class_property_set_description(oc, "nvram",
++        "file with the NVRAM's first 0x1fd8 bytes (Sun OBP's variables)");
+ }
+ 
+ static void ss5_class_init(ObjectClass *oc, const void *data)
+-- 
+2.47.3
+

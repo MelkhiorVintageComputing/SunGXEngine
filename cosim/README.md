@@ -125,6 +125,35 @@ clocks. With `DBUF=1` (RTL only), cg6test ends with status 0 after
 read 310,775 times while it waits for the vertical blanks); 97.8 million
 clocks, longest access 441,358.
 
+### Our own FCode PROM
+
+`fcode/gx.fth` is an FCode PROM for the SBus GX that takes its display mode
+and VRAM size as parameters, so the card is not limited to the modes of
+Sun's boards. It comes from SBusFPGA's cg6 driver (GPL-2.0, as is this file):
+the console is OBP's `fb8` text, cleared and scrolled by the FBC. It sets up
+the THC, the DAC and the FBC as the TurboGX+ PROM does (`make traces`
+recorded that), and creates the properties SunOS's cgsix driver reads:
+`width`, `height`, `linebytes`, `vmsize`, `dblbuf` and the timing.
+`fcode/mode.py` turns a mode into `params.fth`, including the THC's
+single-chip timing registers (errata #24). For 1152x900 at 66 Hz they are
+the TurboGX+ PROM's own values.
+
+```sh
+make -C cosim/fcode MODE=1152x900x66 VMSIZE=4   # toke (fcode-utils): work/fcode/gx-1152x900x66-4M.bin
+cosim/run-cosim.py --rom work/fcode/gx-1152x900x66-4M.bin ss5-cg6test ss5-openwin
+```
+
+SunOS 4.1.4 sees `cgsix0: screen 1152x900, double buffered, 4M mappable,
+rev 11`, as with Sun's PROM. With this PROM the console's scrolling is FBC
+work, which Sun's PROM does not use (errata #25).
+
+Results (2026-12-14, MEM_DW = 64): both workloads pass, with the reads
+listed above. `ss5-cg6test` takes 61.1 million clocks, `ss5-openwin` 11.0 to
+11.3 million. Once in four QEMU runs, `ss5-openwin` ends with one more
+entry in xnews's off-screen pixmap cache (rows 3200-3263, below the
+screen): the guest itself, as two runs on QEMU's own FBC show, with
+identical screens. Run it again when only that differs.
+
 ## How it fits together
 
 - `qemu-patches/0001-*.patch` (GPL-2.0-or-later, like the file it changes):

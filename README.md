@@ -46,3 +46,4 @@ make lint synth
 
 RTL and testbench: CERN-OHL-S-2.0 (`LICENSES/`). The simulation kernel
 and bus models in `tb/cpp/{sim,test,wb}.*` come from Wish7990 by way of RD5480, MIT.
+The FCode PROM `cosim/fcode/gx.fth` comes from SBusFPGA's cg6 driver, GPL-2.0.

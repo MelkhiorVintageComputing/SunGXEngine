@@ -90,6 +90,9 @@ def main():
     ap.add_argument("-u", default=None, help="after the steps, wait for this")
     ap.add_argument("-m", default="64M")
     ap.add_argument("--gx", action="store_true", help="a TurboGX+ in the SBus slot")
+    ap.add_argument("--rom", default=None,
+                    help="the GX's FCode PROM (implies --gx): Sun's 501-2253 by default, "
+                         "or one from cosim/fcode")
     ap.add_argument("--echo", action="store_true", help="copy the console to stdout")
     ap.add_argument("--ctl", default=None, help="a FIFO to read more steps from")
     ap.add_argument("--nvram", default=None,
@@ -129,8 +132,8 @@ def main():
            "-chardev", f"socket,id=con,path={sock_path},server=on,wait=on,telnet=on",
            "-serial", "chardev:con" if a.port == "ttya" else "null",
            "-serial", "chardev:con" if a.port == "ttyb" else "null"]
-    if a.gx:
-        cmd += ["-vga", "cg6", "-global", f"cg6.romfile={GX_ROM}",
+    if a.gx or a.rom:
+        cmd += ["-vga", "cg6", "-global", f"cg6.romfile={a.rom or GX_ROM}",
                 "-global", "cg6.vram-size=4", "-global", "cg6.fhc-id=0x60B00000"]
     else:
         cmd += ["-vga", "none"]

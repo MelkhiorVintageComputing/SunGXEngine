@@ -116,8 +116,9 @@ KNOWN_SS5 = {
 }
 
 
-def run(name, rtl):
-    out = os.path.join(RUNS, f"{name}-{'rtl' if rtl else 'ref'}")
+def run(name, rtl, rom=None):
+    tag = f"-{os.path.splitext(os.path.basename(rom))[0]}" if rom else ""
+    out = os.path.join(RUNS, f"{name}{tag}-{'rtl' if rtl else 'ref'}")
     env = dict(os.environ)
     env.pop("GXE_RTL", None)
     if rtl:
@@ -126,7 +127,7 @@ def run(name, rtl):
     if name in SS5:
         steps, until = SS5[name]
         cmd = [sys.executable, CON, "-t", "3600", "--gx", "--port", "ttyb", "--nvram", SS5_NVRAM,
-               "--save", out] + (["-u", until] if until else []) + [out + ".console"] + steps + [
+               "--save", out] + (["--rom", rom] if rom else []) + (["-u", until] if until else []) + [out + ".console"] + steps + [
                "--", "-drive", f"file={SS5_DISK},if=scsi,bus=0,unit=3,format=raw", "-snapshot"]
     else:
         cmd = [sys.executable, TRACE, out, "--timeout", "1800"] + WORKLOADS[name]
@@ -160,6 +161,9 @@ def main():
     ap.add_argument("--rtl-only", action="store_true",
                     help="cg6test workloads: run the RTL only and judge by cg6test's status (a build "
                          "QEMU cannot match, such as DBUF=1)")
+    ap.add_argument("--rom", default=None,
+                    help="ss5-* workloads: the GX's FCode PROM, one from cosim/fcode instead of "
+                         "Sun's 501-2253")
     a = ap.parse_args()
     if a.rtl_only and any(not w.endswith("cg6test") for w in a.workloads):
         ap.error("--rtl-only is for the cg6test workloads, which check themselves")
@@ -171,6 +175,10 @@ def main():
     if len(ss5) > 1:
         ap.error("the ss5-* workloads need another build of the library: run them on their own")
     ss5 = ss5.pop()
+    if a.rom and not ss5:
+        ap.error("--rom is for the ss5-* workloads")
+    if a.rom and not os.path.exists(a.rom):
+        sys.exit(f"{a.rom} missing: make -C cosim/fcode")
     if ss5 and not (os.path.exists(SS5_DISK) and os.path.exists(SS5_NVRAM)):
         sys.exit(f"{SS5_DISK} missing: cosim/setup-ss5.sh")
     if not ss5 and any(w not in ("boot", "scroll") for w in a.workloads) and not os.path.exists(DISK):
@@ -191,7 +199,7 @@ def main():
     bad = 0
     for name in a.workloads:
         if a.rtl_only:
-            rtl, log = run(name, True)
+            rtl, log = run(name, True, a.rom)
             if "SunGXEngine RTL" not in log:
                 sys.exit(f"{name}: QEMU did not load the RTL:\n{log}")
             with open(rtl + ".console", errors="replace") as f:
@@ -205,8 +213,8 @@ def main():
                   f"{n} kinds of read differ from QEMU's FBC; {summary.split(': ', 2)[-1]}")
             bad += st[-1:] != ["0"]
             continue
-        ref, _ = run(name, False)
-        rtl, log = run(name, True)
+        ref, _ = run(name, False, a.rom)
+        rtl, log = run(name, True, a.rom)
         if "SunGXEngine RTL" not in log:
             sys.exit(f"{name}: QEMU did not load the RTL:\n{log}")
         same = {ext: filecmp.cmp(ref + ext, rtl + ext, shallow=False) for ext in (".ppm", ".vram")}

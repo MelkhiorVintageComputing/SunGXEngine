@@ -1,0 +1,338 @@
+From 5b80dcaca0f35601dd8603b58ff37dedcbbc445d Mon Sep 17 00:00:00 2001
+From: SunGXEngine <build@localhost>
+Date: Mon, 14 Dec 2026 12:09:01 +0100
+Subject: [PATCH] hw/sparc/sun4m, hw/display/cg6: a GX (cg6) in the SBus frame
+ buffer slot
+
+-vga cg6 fits the cg6 device in the slot of the TCX or cg3, SBus
+interrupt 5.  The device gains properties for an SBus card: "sbus" puts
+the FCode PROM ("romfile") at offset 0 and adds the DHC and ALT blocks,
+which are only logged; "vram-size", "fhc-id" (FHC CONFIG bits 31:20) and
+"thc-rev" set its identity, so that a TurboGX or TurboGX+ PROM finds the
+board it expects.  The single-chip boards' THC registers at 0x080-0x0fc
+hold their values.
+
+For SunGXEngine (cosim/): recording what the single-chip boards' PROMs do.
+---
+ hw/display/cg6.c         | 89 ++++++++++++++++++++++++++++++++++++----
+ hw/sparc/Kconfig         |  1 +
+ hw/sparc/sun4m.c         | 22 ++++++++++
+ include/hw/display/cg6.h |  4 +-
+ include/system/system.h  |  2 +-
+ system/vl.c              |  5 +++
+ 6 files changed, 114 insertions(+), 9 deletions(-)
+
+diff --git a/hw/display/cg6.c b/hw/display/cg6.c
+index af0b7ac9fb..cba21d39c5 100644
+--- a/hw/display/cg6.c
++++ b/hw/display/cg6.c
+@@ -22,6 +22,15 @@
+  *
+  * Register semantics follow the Sun GX FBC and TEC reference manuals (v3.0,
+  * January 1988), corrected by what Sun's own software relies on.
++ *
++ * With "sbus" set the card is an SBus GX: its FCode PROM ("romfile") is at
++ * offset 0, and the DHC and ALT blocks of the single-chip boards are there,
++ * only logged (ALT drives a TurboGX's pixel clock synthesizer).  "vram-size"
++ * (MiB), "fhc-id" (FHC CONFIG bits 31:20: board ID, monitor sense and chip
++ * revision) and "thc-rev" make a TurboGX or TurboGX+ out of it, for its PROM
++ * to run; the THC's newer registers (0x080-0x0fc: sense, delay, strap and the
++ * single-chip video timing) only hold their values.  The screen stays
++ * 1152x900.
+  */
+ 
+ #include "qemu/osdep.h"
+@@ -49,12 +58,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(CG6State, CG6)
+ #define CG6_WIDTH       1152
+ #define CG6_HEIGHT      900
+ #define CG6_MAX_PITCH   1600
+-#define CG6_VRAM_SIZE   (1 * MiB)
++#define CG6_VRAM_SIZE   (s->vram_size)
+ 
+ /* Card address map */
+ #define CG6_DAC_OFFSET  0x200000
+ #define CG6_FHC_OFFSET  0x300000        /* FHC, then THC at +0x1000 */
+-#define CG6_ROM_OFFSET  0x380000
++#define CG6_ROM_OFFSET  0x380000        /* P4 */
++#define CG6_SBUS_ROM_OFFSET 0x000000    /* SBus FCode */
++#define CG6_DHC_OFFSET  0x240000        /* SBus */
++#define CG6_ALT_OFFSET  0x280000        /* SBus */
+ #define CG6_FBC_OFFSET  0x700000        /* FBC, then TEC at +0x1000 */
+ #define CG6_VRAM_OFFSET 0x800000
+ 
+@@ -62,13 +74,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(CG6State, CG6)
+ #define CG6_ROM_SIZE    0x10000
+ 
+ /* FHC configuration register, which is also the P4 bus ID register */
+-#define FHC_ID_REV      0x60100000      /* FBID 0x60, FBC revision 1 */
++#define FHC_ID_REV      0x60100000      /* FBID 0x60, FBC revision 1 (default) */
+ #define FHC_RO_MASK     0xfff00000
+ #define FHC_RES_SHIFT   11
+ #define FHC_RES_1152    (1 << FHC_RES_SHIFT)
+ #define FHC_LITTLE_ENDIAN (1 << 13)
+ 
+ /* THC registers */
++#define THC_EXT         0x080           /* single-chip registers 0x080-0x0fc */
++#define THC_EXT_END     0x0fc
+ #define THC_HCHS        0x800
+ #define THC_HCHSDVS     0x804
+ #define THC_HCREFRESH   0x814
+@@ -86,7 +100,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(CG6State, CG6)
+ /* VIDEO, SYNCEN, CURSOR_RES, INTEN and CYCLES */
+ #define HCMISC_RW_MASK  0x04ef
+ 
+-#define THC_REV         1
++#define THC_REV         (s->thc_rev)
+ 
+ /*
+  * 1152x900 at 66 Hz: 92.9405 MHz pixel clock, 1504 x 937 total.  The video
+@@ -191,11 +205,18 @@ struct CG6State {
+     MemoryRegion rom;
+     MemoryRegion fbc_mem;
+     MemoryRegion vram_mem;
++    MemoryRegion dhc_mem;
++    MemoryRegion alt_mem;
+ 
+     QemuConsole *con;
+     qemu_irq irq;
+     QEMUTimer *vblank_timer;
+     char *romfile;
++    bool sbus;
++    uint32_t vram_size;         /* bytes; the property is in MiB */
++    uint32_t vram_mib;
++    uint32_t fhc_id;
++    uint32_t thc_rev;
+     uint8_t *vram;
+     bool full_update;
+ 
+@@ -210,6 +231,7 @@ struct CG6State {
+     /* FHC and THC */
+     uint32_t fhc_config;
+     uint32_t thc_timing[(THC_HCREFRESH - THC_HCHS) / 4 + 1];
++    uint32_t thc_ext[(THC_EXT_END - THC_EXT) / 4 + 1];
+     uint32_t hcmisc;
+     uint32_t cursor_xy;
+     uint32_t cursor[2][32];     /* plane A, plane B */
+@@ -608,6 +630,8 @@ static uint32_t cg6_thc_read(CG6State *s, hwaddr reg)
+             val |= HCMISC_INT;
+         }
+         return val;
++    case THC_EXT ... THC_EXT_END:
++        return s->thc_ext[(reg - THC_EXT) / 4];
+     case THC_CURSOR_XY:
+         return s->cursor_xy;
+     case THC_CURSOR_A ... THC_CURSOR_B + 0x7f:
+@@ -648,6 +672,9 @@ static void cg6_thc_write(CG6State *s, hwaddr reg, uint32_t val)
+         }
+         cg6_update_irq(s);
+         break;
++    case THC_EXT ... THC_EXT_END:
++        s->thc_ext[(reg - THC_EXT) / 4] = val;
++        break;
+     case THC_CURSOR_XY:
+         cg6_cursor_changed(s);
+         s->cursor_xy = val;
+@@ -716,6 +743,33 @@ static const MemoryRegionOps cg6_fhc_ops = {
+     .valid = { .min_access_size = 1, .max_access_size = 4 },
+ };
+ 
++/* SBus DHC and ALT: logged; ALT reads back what was last written */
++
++static uint64_t cg6_alt_read(void *opaque, hwaddr addr, unsigned size)
++{
++    MemoryRegion *mr = opaque;
++    const char *blk = strstr(memory_region_name(mr), "alt") ? "alt" : "dhc";
++
++    trace_cg6_read(blk, addr, 0, size);
++    return 0;
++}
++
++static void cg6_alt_write(void *opaque, hwaddr addr, uint64_t val,
++                          unsigned size)
++{
++    MemoryRegion *mr = opaque;
++    const char *blk = strstr(memory_region_name(mr), "alt") ? "alt" : "dhc";
++
++    trace_cg6_write(blk, addr, val, size);
++}
++
++static const MemoryRegionOps cg6_alt_ops = {
++    .read = cg6_alt_read,
++    .write = cg6_alt_write,
++    .endianness = DEVICE_BIG_ENDIAN,
++    .valid = { .min_access_size = 1, .max_access_size = 4 },
++};
++
+ /* FBC drawing engine */
+ 
+ static void cg6_rop_setup(CG6State *s, CG6Rop *rop)
+@@ -1638,10 +1692,25 @@ static void cg6_realize(DeviceState *dev, Error **errp)
+                           CG6_BLOCK_SIZE);
+     memory_region_add_subregion(&s->card, CG6_FHC_OFFSET, &s->fhc_mem);
+ 
++    if (s->vram_mib != 1 && s->vram_mib != 2 && s->vram_mib != 4) {
++        error_setg(errp, "cg6: vram-size must be 1, 2 or 4 (MiB)");
++        return;
++    }
++    s->vram_size = s->vram_mib * MiB;
++
+     if (!memory_region_init_rom(&s->rom, obj, "cg6.rom", CG6_ROM_SIZE, errp)) {
+         return;
+     }
+-    memory_region_add_subregion(&s->card, CG6_ROM_OFFSET, &s->rom);
++    memory_region_add_subregion(&s->card, s->sbus ? CG6_SBUS_ROM_OFFSET
++                                                  : CG6_ROM_OFFSET, &s->rom);
++    if (s->sbus) {
++        memory_region_init_io(&s->dhc_mem, obj, &cg6_alt_ops, &s->dhc_mem,
++                              "cg6.dhc", CG6_BLOCK_SIZE);
++        memory_region_add_subregion(&s->card, CG6_DHC_OFFSET, &s->dhc_mem);
++        memory_region_init_io(&s->alt_mem, obj, &cg6_alt_ops, &s->alt_mem,
++                              "cg6.alt", CG6_BLOCK_SIZE);
++        memory_region_add_subregion(&s->card, CG6_ALT_OFFSET, &s->alt_mem);
++    }
+     if (s->romfile) {
+         ssize_t size = load_image_mr(s->romfile, &s->rom);
+ 
+@@ -1686,8 +1755,9 @@ static void cg6_reset(DeviceState *dev)
+     s->dac_addr = 0;
+     s->dac_phase = 0;
+ 
+-    s->fhc_config = FHC_ID_REV | FHC_RES_1152;
++    s->fhc_config = (s->fhc_id & FHC_RO_MASK) | FHC_RES_1152;
+     memset(s->thc_timing, 0, sizeof(s->thc_timing));
++    memset(s->thc_ext, 0, sizeof(s->thc_ext));
+     memset(s->cursor, 0, sizeof(s->cursor));
+     s->cursor_xy = 0xffe0ffe0;  /* off screen */
+     s->hcmisc = 0;
+@@ -1782,19 +1852,24 @@ static const VMStateDescription vmstate_cg6 = {
+         VMSTATE_UINT32(pattalign, CG6State),
+         VMSTATE_UINT32_ARRAY(pattern, CG6State, 8),
+         VMSTATE_UINT32_ARRAY(tec, CG6State, 0x200 / 4),
++        VMSTATE_UINT32_ARRAY(thc_ext, CG6State, (THC_EXT_END - THC_EXT) / 4 + 1),
+         VMSTATE_END_OF_LIST()
+     }
+ };
+ 
+ static const Property cg6_properties[] = {
+     DEFINE_PROP_STRING("romfile", CG6State, romfile),
++    DEFINE_PROP_BOOL("sbus", CG6State, sbus, false),
++    DEFINE_PROP_UINT32("vram-size", CG6State, vram_mib, 1),
++    DEFINE_PROP_UINT32("fhc-id", CG6State, fhc_id, FHC_ID_REV),
++    DEFINE_PROP_UINT32("thc-rev", CG6State, thc_rev, 1),
+ };
+ 
+ static void cg6_class_init(ObjectClass *klass, const void *data)
+ {
+     DeviceClass *dc = DEVICE_CLASS(klass);
+ 
+-    dc->desc = "Sun GX (cg6) frame buffer, P4 bus";
++    dc->desc = "Sun GX (cg6) frame buffer, P4 or SBus";
+     dc->realize = cg6_realize;
+     dc->vmsd = &vmstate_cg6;
+     device_class_set_legacy_reset(dc, cg6_reset);
+diff --git a/hw/sparc/Kconfig b/hw/sparc/Kconfig
+index 3cc165dbfb..ed8d8d6052 100644
+--- a/hw/sparc/Kconfig
++++ b/hw/sparc/Kconfig
+@@ -4,6 +4,7 @@ config SUN4M
+     depends on SPARC && !SPARC64
+     imply TCX
+     imply CG3
++    imply CG6
+     select CS4231
+     select ECCMEMCTL
+     select EMPTY_SLOT
+diff --git a/hw/sparc/sun4m.c b/hw/sparc/sun4m.c
+index 46fcbdda97..12cbdb3fae 100644
+--- a/hw/sparc/sun4m.c
++++ b/hw/sparc/sun4m.c
+@@ -48,6 +48,7 @@
+ #include "hw/nvram/fw_cfg.h"
+ #include "hw/char/escc.h"
+ #include "hw/misc/empty_slot.h"
++#include "hw/display/cg6.h"
+ #include "hw/misc/unimp.h"
+ #include "hw/core/irq.h"
+ #include "hw/core/or-irq.h"
+@@ -551,6 +552,23 @@ static void cg3_init(hwaddr addr, qemu_irq irq, int vram_size, int width,
+     sysbus_connect_irq(s, 0, irq);
+ }
+ 
++/*
++ * A GX in the frame buffer's SBus slot.  Its FCode PROM, VRAM size and
++ * identity are the cg6 device's properties (-global cg6.romfile=... etc.).
++ */
++static void cg6_sbus_init(hwaddr addr, qemu_irq irq)
++{
++    DeviceState *dev;
++    SysBusDevice *s;
++
++    dev = qdev_new(TYPE_CG6);
++    qdev_prop_set_bit(dev, "sbus", true);
++    s = SYS_BUS_DEVICE(dev);
++    sysbus_realize_and_unref(s, &error_fatal);
++    sysbus_mmio_map(s, 0, addr);
++    sysbus_connect_irq(s, 0, irq);
++}
++
+ /* NCR89C100/MACIO Internal ID register */
+ 
+ #define TYPE_MACIO_ID_REGISTER "macio_idreg"
+@@ -914,6 +932,10 @@ static void sun4m_hw_init(MachineState *machine)
+             cg3_init(hwdef->tcx_base, slavio_irq[11], 0x00100000,
+                      graphic_width, graphic_height, graphic_depth);
+             vga_interface_created = true;
++        } else if (vga_interface_type == VGA_CG6) {
++            /* sbus irq 5; the card sets its own resolution */
++            cg6_sbus_init(hwdef->tcx_base, slavio_irq[11]);
++            vga_interface_created = true;
+         } else {
+             /* If no display specified, default to TCX */
+             if (graphic_depth != 8 && graphic_depth != 24) {
+diff --git a/include/hw/display/cg6.h b/include/hw/display/cg6.h
+index 68bc61f071..635371f6f8 100644
+--- a/include/hw/display/cg6.h
++++ b/include/hw/display/cg6.h
+@@ -13,7 +13,9 @@
+  *    the blocks the card decodes are populated, so accesses to the holes
+  *    between them fail as they do on the bus.
+  *  + sysbus IRQ 0: vertical blank interrupt (level)
+- *  + QOM property "romfile": image for the on-card PROM of the P4 board
++ *  + QOM property "romfile": image for the on-card PROM (P4 or SBus FCode)
++ *  + QOM properties "sbus", "vram-size" (MiB), "fhc-id", "thc-rev": an SBus
++ *    card (FCode at offset 0, DHC and ALT blocks) and its identity
+  */
+ #define CG6_CARD_SIZE 0x1000000
+ 
+diff --git a/include/system/system.h b/include/system/system.h
+index 03a2d0e900..13f7d33642 100644
+--- a/include/system/system.h
++++ b/include/system/system.h
+@@ -30,7 +30,7 @@ extern int autostart;
+ 
+ typedef enum {
+     VGA_NONE, VGA_STD, VGA_CIRRUS, VGA_VMWARE, VGA_XENFB, VGA_QXL,
+-    VGA_TCX, VGA_CG3, VGA_DEVICE, VGA_VIRTIO,
++    VGA_TCX, VGA_CG3, VGA_CG6, VGA_DEVICE, VGA_VIRTIO,
+     VGA_TYPE_MAX,
+ } VGAInterfaceType;
+ 
+diff --git a/system/vl.c b/system/vl.c
+index 246623b319..d121d276db 100644
+--- a/system/vl.c
++++ b/system/vl.c
+@@ -988,6 +988,11 @@ static const VGAInterfaceInfo vga_interfaces[VGA_TYPE_MAX] = {
+         .name = "CG3 framebuffer",
+         .class_names = { "cgthree" },
+     },
++    [VGA_CG6] = {
++        .opt_name = "cg6",
++        .name = "Sun GX (cg6) on SBus",
++        .class_names = { "cg6" },
++    },
+ #ifdef CONFIG_XEN_BACKEND
+     [VGA_XENFB] = {
+         .opt_name = "xenfb",
+-- 
+2.47.3
+

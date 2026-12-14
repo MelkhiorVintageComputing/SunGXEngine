@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
 #
 # Build the patched Sun-3 QEMU (Inputs/ref/qemu-sun3) under work/, without
-# writing anything into Inputs/ (which is read-only for this project).
+# writing anything into Inputs/ (which is read-only for this project): the
+# Sun-3 (m68k) and, for the SBus GX (cosim/qemu-patches), sun4m (sparc).
 #
 #   work/tools   Python venv with ninja
 #   work/qemu    QEMU at the base commit of qemu-sun3/QEMU-BASE, with its
@@ -58,14 +59,17 @@ shopt -u nullglob
 echo "=== Configuring"
 mkdir -p build
 cd build
-[ -f build.ninja ] || ../configure --target-list=m68k-softmmu --disable-docs --disable-werror \
-    --enable-trace-backends=log ${QEMU_EXTRA_CONFIG:-}
+TARGETS=m68k-softmmu,sparc-softmmu
+if [ ! -f build.ninja ] || ! grep -q 'sparc-softmmu' config-host.mak 2>/dev/null; then
+    ../configure --target-list=$TARGETS --disable-docs --disable-werror \
+        --enable-trace-backends=log ${QEMU_EXTRA_CONFIG:-}
+fi
 echo "=== Building (-j$JOBS)"
-ninja -j"$JOBS" qemu-system-m68k
+ninja -j"$JOBS" qemu-system-m68k qemu-system-sparc
 
 echo "=== PROM 3.0.1 (the only one with cg6 support) into $WORK/roms"
 mkdir -p "$WORK/roms"
 gunzip -c "$SUN3/roms/archive/sun3_60_v3.0.1.gz" > "$WORK/roms/sun3_60_v3.0.1.bin"
 echo "b562aa5d7bc51eed732fbafde1fd6ea1340977d2b04fb826201c079f699212c6  $WORK/roms/sun3_60_v3.0.1.bin" \
     | sha256sum -c --quiet
-echo "=== Done: $QEMU/build/qemu-system-m68k"
+echo "=== Done: $QEMU/build/qemu-system-m68k, $QEMU/build/qemu-system-sparc"

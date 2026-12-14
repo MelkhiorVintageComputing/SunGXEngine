@@ -188,6 +188,13 @@ traces:
 	    --mem 24M --settle 4 --timeout 600 \
 	    --keys '@20 b sd()\n@6 root\nsetenv OPENWINHOME /usr/openwin\n@30 /usr/openwin/bin/openwin\n'; \
 	else echo "no SunOS disk (cosim/setup-sunos.sh): trace_openwin will not be checked"; fi
+	@# M12: the TurboGX and TurboGX+ FCode PROMs on a SPARCstation 5 (Inputs/OS)
+	@if [ -f Inputs/OS/ss5.bin ] && [ -x work/qemu/build/qemu-system-sparc ]; then \
+	  $(PYTHON) scripts/qemu-trace.py work/traces/tgx --card tgx --settle 5 && \
+	  $(PYTHON) scripts/qemu-trace.py work/traces/tgxplus --card tgxplus --settle 5 && \
+	  $(PYTHON) scripts/qemu-trace.py work/traces/tgxplus-test --card tgxplus --settle 5 \
+	    --timeout 300 --keys '^stop a\n@8 words\n \n \nq\n@10 test screen\n'; \
+	else echo "no Inputs/OS/ss5.bin or qemu-system-sparc: the TurboGX traces are not recorded"; fi
 
 # M5: the RTL as QEMU's FBC/TEC, compared with QEMU's own (cosim/README.md)
 cosim:

@@ -5,7 +5,12 @@
 # scripts/setup-qemu.sh), for the trace_ tests to replay into the RTL.
 #
 #   qemu-trace.py OUT_PREFIX [--keys "kb\n?\n"] [--settle 3] [--timeout 120]
-#                 [--disk IMG] [--mem 24M] [--no-trace]
+#                 [--disk IMG] [--mem 24M] [--no-trace] [--card p4|tgx|tgxplus]
+#
+# --card tgx / tgxplus: a SPARCstation 5 (Inputs/OS/ss5.bin) with an SBus
+# TurboGX (1 MiB, PROM 501-2325) or TurboGX+ (4 MiB, 501-2253) instead, its
+# own FCode PROM from Inputs/OS (cosim/qemu-patches/0002).  The trace then
+# has alt and dhc accesses too, and the .vram is the card's whole VRAM.
 #
 # Boots PROM 3.0.1 headless with the cg6 trace events on, waits until the card
 # has been quiet for --settle seconds, optionally types --keys on QEMU's
@@ -23,7 +28,8 @@
 # guest runs), "!jump DX DY" (in large fast steps, for moving into a
 # corner, where the screen's edge stops the pointer anyway), "!down B",
 # "!up B", "!click B", with B one of left, middle, right.  It may carry
-# "@N " too.
+# "@N " too.  A line starting with "^" presses QEMU key codes together:
+# "^stop a" is Stop-A (SPARC: into the PROM's ok prompt).
 #
 #   OUT_PREFIX.trace   one register access per line (scripts/README: format)
 #   OUT_PREFIX.vram    QEMU's VRAM, 1 MiB
@@ -53,6 +59,18 @@ PROM = os.path.join(ROOT, "work/roms/sun3_60_v3.0.1.bin")
 P4_BASE = 0xFF000000
 VRAM_OFF = 0x800000
 VRAM_SIZE = 1 << 20
+
+# SBus boards on a SPARCstation 5: the GX sits where QEMU puts its TCX
+SPARC = os.path.join(ROOT, "work/qemu/build/qemu-system-sparc")
+OS_DIR = os.path.join(ROOT, "Inputs/OS")
+SS5_PROM = os.path.join(OS_DIR, "ss5.bin")
+SS5_SLOT = 0x50000000
+# FHC CONFIG 31:20: board ID 6, monitor sense 7 (bits 27:24 = 7 - sense:
+# 1152x900@66), chip revision 11 (TGX)
+CARDS = {
+    "tgx": {"rom": "SUNW,501-2325.bin", "vram": 1, "fhc_id": 0x60B00000},
+    "tgxplus": {"rom": "SUNW,501-2253.bin", "vram": 4, "fhc_id": 0x60B00000},
+}
 
 LINE = re.compile(
     r"cg6_(read|write) (\w+) addr:0x([0-9a-f]+) val:0x([0-9a-f]+) size:(\d)")
@@ -194,7 +212,9 @@ def main():
     ap.add_argument("--settle", type=float, default=3.0)
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--disk", help="SCSI disk image, target 0, kept unchanged")
-    ap.add_argument("--mem", default="4M")
+    ap.add_argument("--mem", help="default 4M (Sun-3), 32M (SPARCstation 5)")
+    ap.add_argument("--card", default="p4", choices=["p4"] + sorted(CARDS))
+    ap.add_argument("--serial-log", help="the first serial port into this file")
     ap.add_argument("--no-trace", action="store_true", help="save no .trace")
     ap.add_argument("--qemu-arg", action="append", default=[], help="passed to QEMU")
     a = ap.parse_args()
@@ -204,10 +224,23 @@ def main():
     tmp = tempfile.mkdtemp(prefix="gxe-trace-")
     qmp_path = os.path.join(tmp, "qmp")
     log = os.path.join(tmp, "cg6.log")
-    cmd = [QEMU, "-M", "sun3,cg6=on", "-m", a.mem, "-bios", PROM, "-nic", "none",
-           "-display", "none", "-serial", "null", "-serial", "null", "-serial", "null",
-           "-serial", "null", "-monitor", "none", "-qmp", f"unix:{qmp_path},server=on,wait=off",
-           "-trace", "cg6_read", "-trace", "cg6_write", "-D", log]
+    common = ["-nic", "none", "-display", "none", "-monitor", "none",
+              "-qmp", f"unix:{qmp_path},server=on,wait=off",
+              "-trace", "cg6_read", "-trace", "cg6_write", "-D", log]
+    if a.card == "p4":
+        vram_base, vram_size = P4_BASE + VRAM_OFF, VRAM_SIZE
+        cmd = [QEMU, "-M", "sun3,cg6=on", "-m", a.mem or "4M", "-bios", PROM,
+               "-serial", "null", "-serial", "null", "-serial", "null", "-serial", "null"]
+    else:
+        c = CARDS[a.card]
+        vram_base, vram_size = SS5_SLOT + VRAM_OFF, c["vram"] << 20
+        cmd = [SPARC, "-M", "SS-5", "-m", a.mem or "32M", "-bios", SS5_PROM, "-vga", "cg6",
+               "-global", f"cg6.romfile={os.path.join(OS_DIR, c['rom'])}",
+               "-global", f"cg6.vram-size={c['vram']}",
+               "-global", f"cg6.fhc-id={c['fhc_id']:#x}",
+               "-serial", "null"]
+    cmd[cmd.index("-serial") + 1] = f"file:{a.serial_log}" if a.serial_log else "null"
+    cmd += common
     if a.disk:
         cmd += ["-drive", f"file={a.disk},format=raw", "-snapshot"]
     cmd += a.qemu_arg
@@ -223,12 +256,14 @@ def main():
                 settle, line = float(m[1]), line[m.end():]
             if line.startswith("!"):
                 mouse(q, line[1:].strip(), log)
+            elif line.startswith("^"):
+                q.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in line[1:].split()])
             else:
                 send_keys(q, line)
             if not wait_quiet(log, settle, a.timeout):
                 print(f"warning: the card never went quiet after {line!r}", file=sys.stderr)
         q.cmd("stop")
-        q.cmd("pmemsave", val=P4_BASE + VRAM_OFF, size=VRAM_SIZE, filename=a.out + ".vram")
+        q.cmd("pmemsave", val=vram_base, size=vram_size, filename=a.out + ".vram")
         q.cmd("screendump", filename=a.out + ".ppm")
         q.cmd("quit")
     finally:

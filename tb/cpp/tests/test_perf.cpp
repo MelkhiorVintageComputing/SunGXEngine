@@ -89,4 +89,68 @@ TEST(perf_xor_fill) {
   CHECK_EQ(gx_compare(env), std::string());
 }
 
+// PLANEMASK leaves some planes as they were: every word becomes a read and a
+// write (the VRAM's write-per-bit, which the GX had for free).  Twice the bus
+// words of a plain fill, each at the same rate.
+TEST(perf_planemask_fill) {
+  gx_setup(env, 53);
+  GxDriver& d = env.drv();
+  d.wait_idle();
+  d.fbc_w(GX_FBC_PLANEMASK, 0x0f);
+  d.fbc_w(GX_FBC_RASTEROP, 0xE980FF00u);   // as fill_rect, but PLANE = MASK
+  d.fbc_w(GX_FBC_FCOLOR, 0x5a);
+  env.fb().clear_log();
+  const u64 t0 = env.sim().time_ps();
+  d.fbc_w(GX_FBC_IRECTABSY, 0);
+  d.fbc_w(GX_FBC_IRECTABSX, 0);
+  d.fbc_w(GX_FBC_IRECTABSY, kH - 1);
+  d.fbc_w(GX_FBC_IRECTABSX, kW - 1);
+  d.issue_draw();
+  const double cpw = per_word(env, t0);
+  report(env, "full-screen fill, PLANEMASK 0x0f", cpw);
+  CHECK_EQ(env.fb().reads(), env.fb().writes());
+  CHECK_EQ(env.fb().writes(), size_t(kW) * kH / size_t(MEM_DW / 8));
+  CHECK(cpw < kCeiling);
+  CHECK_EQ(gx_compare(env), std::string());
+}
+
+// Text: 8x16 COLOR1 glyphs, a FONT word a row, as a console draws them
+// (gx-spec 10.1).  The host writes as fast as the bus model allows, so the
+// time is the engine's: clocks per FONT word, all overheads included.  The
+// command queue fills and the host waits, which also checks that a full
+// queue loses nothing.
+TEST(perf_font) {
+  gx_setup(env, 54);
+  GxDriver& d = env.drv();
+  d.fbc_w(GX_FBC_RASTEROP, 0xA980CCC0u);   // SRC, transparent background
+  d.fbc_w(GX_FBC_FCOLOR, 0xff);
+  d.fbc_w(GX_FBC_MISC, 2u << 17);          // COLOR1
+  d.fbc_w(GX_FBC_AUTOINCX, 0);
+  d.fbc_w(GX_FBC_AUTOINCY, 1);
+  d.wait_idle();
+  env.fb().clear_log();
+  const int chars = 80, rows = 16;
+  const u64 t0 = env.sim().time_ps();
+  for (int c = 0; c < chars; c++) {
+    d.fbc_w(GX_FBC_X0, 8 + 8 * c);
+    d.fbc_w(GX_FBC_X1, 8 + 8 * c + 7);
+    d.fbc_w(GX_FBC_Y0, 100);
+    for (int r = 0; r < rows; r++) d.fbc_w(GX_FBC_FONT, (0x3c66u << 16 | 0x7e81u) ^ (uint32_t(c * r) << 24));
+  }
+  CHECK(d.wait_idle(20'000'000));
+  const double clocks = double(env.sim().time_ps() - t0) / double(10 * NS);
+  const double per = clocks / double(chars * rows);
+  char b[128];
+  snprintf(b, sizeof(b), "8x16 text: %.1f clocks per FONT word (%zu reads, %zu writes)", per,
+           env.fb().reads(), env.fb().writes());
+  note(b);
+  // one bus word written a row, or two where the glyph straddles words; the
+  // transparent background needs no read (byte enables)
+  CHECK_EQ(env.fb().reads(), size_t(0));
+  CHECK(env.fb().writes() >= size_t(chars * rows));
+  CHECK(per < 12.0);   // 68020 or SBus: 15 clocks or more a write (doc/PLAN.md M8)
+  CHECK_DRV(d.ok());
+  CHECK_EQ(gx_compare(env), std::string());
+}
+
 }  // namespace rtb

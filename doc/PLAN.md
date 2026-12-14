@@ -422,10 +422,17 @@ it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.
   it incrementally on each write, and stall the status read until it is
   ready.
 - **Queue sizing** (§4.4): deep enough that the slave never waits at SBus
-  or 68020 write rates, small enough for the A35T. Measure in M8, starting
-  from SBusFPGA's figures: its 2048-entry FONT FIFO was needed only because
-  its drawing ran in software.
+  or 68020 write rates, small enough for the A35T. Measured in M8
+  (`perf_font`): the engine draws an 8×16 glyph row in 9 clocks, FONT write
+  to FONT write, while a 68020 at 20 MHz needs 15 clocks or more a write
+  and SBus more still. Text therefore never fills the queue; only a long
+  command ahead (a scroll: 2.7 ms) does, and then any depth only postpones
+  the wait (`RTY_CLKS` covers it). The depths stay at 16: the queues are
+  LUT RAM, which costs the same at any depth up to 32, so there is nothing
+  to save either. SBusFPGA's 2048-entry FIFO was needed only because its
+  drawing ran in software.
 - **PLANEMASK cost:** every masked write is a read-modify-write, unlike the
-  VRAM's free write-per-bit. This is correct, but slower: measure it in M8.
+  VRAM's free write-per-bit. Measured in M8 (`perf_planemask_fill`): a read
+  and a write a word, each at the full rate, so twice a plain fill's time.
 - **Unknown registers** (FBC `0x020`-`0x07C`, COLORn, I*COL): read 0,
   ignore writes, and log them in simulation.

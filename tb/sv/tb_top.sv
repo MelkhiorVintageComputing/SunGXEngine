@@ -4,8 +4,9 @@
 //
 // Wiring only, no behaviour.  Port names are what the C++ testbench uses.
 //
-// The framebuffer master is brought out at 256 bits whatever MEM_DW the DUT
-// is built with, so the C++ models see one port shape for every build.
+// The VRAM ports (Wishbone, or LiteDRAM with LITEDRAM = 1) are brought out
+// at 256 bits whatever MEM_DW the DUT is built with, so the C++ models see
+// one port shape for every build.
 //
 // layout_vals exports the RTL package's constants, 32 bits each, in the order
 // of kRtlLayout in tb/cpp/tests/test_layout.cpp, so that the layout_ tests can
@@ -13,6 +14,7 @@
 
 module tb_top #(
     parameter int MEM_DW       = 64,
+    parameter bit LITEDRAM     = 1'b0,
     parameter int VRAM_LOG2    = 20,
     parameter int CHUNK        = 32,
     parameter bit HAS_SYS_REGS = 1'b1,
@@ -62,6 +64,21 @@ module tb_top #(
     input  logic         dut_wbm_ack_i,
     input  logic         dut_wbm_err_i,
 
+    output logic         dut_ldr_cmd_valid_o,
+    input  logic         dut_ldr_cmd_ready_i,
+    output logic         dut_ldr_cmd_we_o,
+    output logic         dut_ldr_cmd_last_o,
+    output logic [31:0]  dut_ldr_cmd_addr_o,
+    output logic         dut_ldr_wdata_valid_o,
+    input  logic         dut_ldr_wdata_ready_i,
+    output logic [255:0] dut_ldr_wdata_data_o,
+    output logic [31:0]  dut_ldr_wdata_we_o,
+    input  logic         dut_ldr_rdata_valid_i,
+    output logic         dut_ldr_rdata_ready_o,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [255:0] dut_ldr_rdata_data_i,   // only [MEM_DW-1:0] reach the DUT
+    /* verilator lint_on UNUSEDSIGNAL */
+
     input  logic [31:0]  dut_fb_base_i,
     input  logic [31:0]  dut_ext_config_i,
     input  logic         dut_ext_vblank_i,
@@ -86,9 +103,12 @@ module tb_top #(
   logic [MEM_DW/8-1:0] wbm_sel;
   logic [31-LG:0]      wbm_adr;
   logic [MEM_DW-1:0]   wbm_dat;
+  logic [31-LG:0]      ldr_addr;
+  logic [MEM_DW-1:0]   ldr_wdata;
+  logic [MEM_DW/8-1:0] ldr_we;
 
   gxe_top #(
-      .MEM_DW(MEM_DW), .VRAM_LOG2(VRAM_LOG2), .CHUNK(CHUNK),
+      .MEM_DW(MEM_DW), .LITEDRAM(LITEDRAM), .VRAM_LOG2(VRAM_LOG2), .CHUNK(CHUNK),
       .HAS_SYS_REGS(HAS_SYS_REGS), .HAS_POLY(HAS_POLY), .RTY_CLKS(RTY_CLKS),
       .UNIT_CLKS(UNIT_CLKS)
   ) dut (
@@ -105,6 +125,13 @@ module tb_top #(
       .wbm_sel_o(wbm_sel), .wbm_adr_o(wbm_adr), .wbm_dat_o(wbm_dat),
       .wbm_cti_o(dut_wbm_cti_o), .wbm_bte_o(dut_wbm_bte_o),
       .wbm_dat_i(dut_wbm_dat_i[MEM_DW-1:0]), .wbm_ack_i(dut_wbm_ack_i), .wbm_err_i(dut_wbm_err_i),
+      .ldr_cmd_valid_o(dut_ldr_cmd_valid_o), .ldr_cmd_ready_i(dut_ldr_cmd_ready_i),
+      .ldr_cmd_we_o(dut_ldr_cmd_we_o), .ldr_cmd_last_o(dut_ldr_cmd_last_o),
+      .ldr_cmd_addr_o(ldr_addr),
+      .ldr_wdata_valid_o(dut_ldr_wdata_valid_o), .ldr_wdata_ready_i(dut_ldr_wdata_ready_i),
+      .ldr_wdata_data_o(ldr_wdata), .ldr_wdata_we_o(ldr_we),
+      .ldr_rdata_valid_i(dut_ldr_rdata_valid_i), .ldr_rdata_ready_o(dut_ldr_rdata_ready_o),
+      .ldr_rdata_data_i(dut_ldr_rdata_data_i[MEM_DW-1:0]),
       .fb_base_i(dut_fb_base_i), .ext_config_i(dut_ext_config_i), .ext_vblank_i(dut_ext_vblank_i),
       .irq_o(dut_irq_o), .busy_o(dut_busy_o), .vblank_o(dut_vblank_o), .vsync_o(dut_vsync_o),
       .vid_we_o(dut_vid_we_o), .vid_sel_o(dut_vid_sel_o), .vid_idx_o(dut_vid_idx_o),
@@ -114,6 +141,9 @@ module tb_top #(
   assign dut_wbm_sel_o = 32'(wbm_sel);
   assign dut_wbm_adr_o = 32'(wbm_adr);
   assign dut_wbm_dat_o = 256'(wbm_dat);
+  assign dut_ldr_cmd_addr_o   = 32'(ldr_addr);
+  assign dut_ldr_wdata_data_o = 256'(ldr_wdata);
+  assign dut_ldr_wdata_we_o   = 32'(ldr_we);
 
   assign layout_vals[31:0] = 32'(gxe_pkg::FBC_CONFIG);
   assign layout_vals[63:32] = 32'(gxe_pkg::FBC_MISC);

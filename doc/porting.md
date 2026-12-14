@@ -11,9 +11,13 @@ provides `GXEAccel`, with `CG6Accel`'s constructor and its `bus`:
 
 - `bus`: the FBC + TEC slave, for the existing `cg6_fbc` region
   (`0x700000`, `0x2000`);
-- VRAM: a 128-bit LiteDRAM crossbar port, through `LiteDRAMWishbone2Native`.
-  That is the same memory path as `cg6_accel`'s, with `base_fb` the system
-  address of VRAM as before;
+- VRAM: a LiteDRAM crossbar port of its own (128 bits on SBusFPGA), driven
+  directly by `gxe_litedram` (`LITEDRAM = 1`). `base_fb` stays the system
+  address of VRAM; the wrapper turns it into an offset in the port.
+  `native=False` keeps `cg6_accel`'s path instead, the Wishbone master
+  through `LiteDRAMWishbone2Native`: correct, but slower, as the converter
+  (at equal widths) issues one word's command and waits for its data before
+  the next;
 - FHC.CONFIG: derived from `hres` (RES) with FBID `0x60`, REV 1. The GX
   draws at 1024, 1152, 1280 or 1600 pixels wide only;
 - no microcode ROM/RAM, no R5 masters;
@@ -81,6 +85,9 @@ window decodes:
   the byte at the lowest address). The DAC is byte-wide on bits 31:24.
 - Hold the CPU's VRAM accesses while `busy_o` is high (errata #12).
 - `irq_o` is the THC vertical-blank interrupt (level 4 on the P4 bus).
+- The VRAM port: `wbm_*` to a Wishbone memory (as the MIG behind a
+  Wishbone bridge), or, if the board's memory is LiteDRAM, `ldr_*` on a
+  crossbar port of its own (`LITEDRAM = 1`, doc/interface.md §4).
 - The scan-out is the integrator's. It follows `vid_*` (palette, overlay,
   cursor), `dac_ctrl_o`, `cursor_xy_o`, `hcmisc_o` (VIDEO enable) and
   `timing_o`. `vblank_o` and `vsync_o` come from the engine's own timing

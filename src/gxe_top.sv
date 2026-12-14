@@ -9,11 +9,14 @@
 //              HAS_SYS_REGS = 0 the integrator owns those blocks, and supplies
 //              FHC.CONFIG on ext_config_i and the vertical blank on
 //              ext_vblank_i; the slave then answers 0 to everything.
-//   wbm_*      the framebuffer: Wishbone B4 classic master, MEM_DW bits, with
-//              incrementing bursts.  VRAM offset 0 is fb_base_i.
+//   wbm_*      the VRAM: Wishbone B4 classic master, MEM_DW bits, with
+//              incrementing bursts (LITEDRAM = 0).  VRAM offset 0 is fb_base_i.
+//   ldr_*      the VRAM: LiteDRAM native user port, MEM_DW bits
+//              (LITEDRAM = 1).  The other port's outputs are held at 0.
 
 module gxe_top #(
     parameter int         MEM_DW       = 64,       // 64 or 128
+    parameter bit         LITEDRAM     = 1'b0,     // VRAM port: Wishbone (0) or LiteDRAM (1)
     parameter int         VRAM_LOG2    = 20,       // 20, 21, 22: 1, 2, 4 MiB
     parameter int         CHUNK        = 32,
     parameter int         CQ_DEPTH     = 16,
@@ -63,6 +66,19 @@ module gxe_top #(
     input  logic [MEM_DW-1:0]             wbm_dat_i,
     input  logic                          wbm_ack_i,
     input  logic                          wbm_err_i,
+
+    output logic                          ldr_cmd_valid_o,
+    input  logic                          ldr_cmd_ready_i,
+    output logic                          ldr_cmd_we_o,
+    output logic                          ldr_cmd_last_o,
+    output logic [31-$clog2(MEM_DW/8):0]  ldr_cmd_addr_o,
+    output logic                          ldr_wdata_valid_o,
+    input  logic                          ldr_wdata_ready_i,
+    output logic [MEM_DW-1:0]             ldr_wdata_data_o,
+    output logic [MEM_DW/8-1:0]           ldr_wdata_we_o,
+    input  logic                          ldr_rdata_valid_i,
+    output logic                          ldr_rdata_ready_o,
+    input  logic [MEM_DW-1:0]             ldr_rdata_data_i,
 
     input  logic [31:0]                   fb_base_i,
     input  logic [31:0]                   ext_config_i,
@@ -171,16 +187,56 @@ module gxe_top #(
       .mem_wr_done_i(m_wr_done), .mem_wr_idx_i(m_wr_idx),
       .mem_wr_data_o(m_wr_data), .mem_wr_sel_o(m_wr_sel));
 
-  gxe_wbm #(.MEM_DW(MEM_DW), .VRAM_LOG2(VRAM_LOG2), .LEN_W(LEN_W)) u_wbm (
-      .clk_i(clk_i), .rst_i(rst_i), .fb_base_i(fb_base_i),
-      .cmd_valid_i(m_cmd_valid), .cmd_ready_o(m_cmd_ready), .cmd_we_i(m_cmd_we),
-      .cmd_word_i(m_cmd_word), .cmd_len_i(m_cmd_len),
-      .rd_done_o(m_rd_done), .wr_done_o(m_wr_done),
-      .rd_valid_o(m_rd_valid), .rd_data_o(m_rd_data),
-      .wr_idx_o(m_wr_idx), .wr_data_i(m_wr_data), .wr_sel_i(m_wr_sel),
-      .wbm_cyc_o(wbm_cyc_o), .wbm_stb_o(wbm_stb_o), .wbm_we_o(wbm_we_o),
-      .wbm_sel_o(wbm_sel_o), .wbm_adr_o(wbm_adr_o), .wbm_dat_o(wbm_dat_o),
-      .wbm_cti_o(wbm_cti_o), .wbm_bte_o(wbm_bte_o), .wbm_dat_i(wbm_dat_i),
-      .wbm_ack_i(wbm_ack_i), .wbm_err_i(wbm_err_i));
+  if (!LITEDRAM) begin : g_wbm
+    gxe_wbm #(.MEM_DW(MEM_DW), .VRAM_LOG2(VRAM_LOG2), .LEN_W(LEN_W)) u_wbm (
+        .clk_i(clk_i), .rst_i(rst_i), .fb_base_i(fb_base_i),
+        .cmd_valid_i(m_cmd_valid), .cmd_ready_o(m_cmd_ready), .cmd_we_i(m_cmd_we),
+        .cmd_word_i(m_cmd_word), .cmd_len_i(m_cmd_len),
+        .rd_done_o(m_rd_done), .wr_done_o(m_wr_done),
+        .rd_valid_o(m_rd_valid), .rd_data_o(m_rd_data),
+        .wr_idx_o(m_wr_idx), .wr_data_i(m_wr_data), .wr_sel_i(m_wr_sel),
+        .wbm_cyc_o(wbm_cyc_o), .wbm_stb_o(wbm_stb_o), .wbm_we_o(wbm_we_o),
+        .wbm_sel_o(wbm_sel_o), .wbm_adr_o(wbm_adr_o), .wbm_dat_o(wbm_dat_o),
+        .wbm_cti_o(wbm_cti_o), .wbm_bte_o(wbm_bte_o), .wbm_dat_i(wbm_dat_i),
+        .wbm_ack_i(wbm_ack_i), .wbm_err_i(wbm_err_i));
+    assign ldr_cmd_valid_o   = 1'b0;
+    assign ldr_cmd_we_o      = 1'b0;
+    assign ldr_cmd_last_o    = 1'b0;
+    assign ldr_cmd_addr_o    = '0;
+    assign ldr_wdata_valid_o = 1'b0;
+    assign ldr_wdata_data_o  = '0;
+    assign ldr_wdata_we_o    = '0;
+    assign ldr_rdata_ready_o = 1'b0;
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire ldr_unused = &{1'b0, ldr_cmd_ready_i, ldr_wdata_ready_i,
+                        ldr_rdata_valid_i, ldr_rdata_data_i};
+    /* verilator lint_on UNUSEDSIGNAL */
+  end else begin : g_litedram
+    gxe_litedram #(.MEM_DW(MEM_DW), .VRAM_LOG2(VRAM_LOG2), .LEN_W(LEN_W)) u_ldr (
+        .clk_i(clk_i), .rst_i(rst_i), .fb_base_i(fb_base_i),
+        .cmd_valid_i(m_cmd_valid), .cmd_ready_o(m_cmd_ready), .cmd_we_i(m_cmd_we),
+        .cmd_word_i(m_cmd_word), .cmd_len_i(m_cmd_len),
+        .rd_done_o(m_rd_done), .wr_done_o(m_wr_done),
+        .rd_valid_o(m_rd_valid), .rd_data_o(m_rd_data),
+        .wr_idx_o(m_wr_idx), .wr_data_i(m_wr_data), .wr_sel_i(m_wr_sel),
+        .ldr_cmd_valid_o(ldr_cmd_valid_o), .ldr_cmd_ready_i(ldr_cmd_ready_i),
+        .ldr_cmd_we_o(ldr_cmd_we_o), .ldr_cmd_last_o(ldr_cmd_last_o),
+        .ldr_cmd_addr_o(ldr_cmd_addr_o),
+        .ldr_wdata_valid_o(ldr_wdata_valid_o), .ldr_wdata_ready_i(ldr_wdata_ready_i),
+        .ldr_wdata_data_o(ldr_wdata_data_o), .ldr_wdata_we_o(ldr_wdata_we_o),
+        .ldr_rdata_valid_i(ldr_rdata_valid_i), .ldr_rdata_ready_o(ldr_rdata_ready_o),
+        .ldr_rdata_data_i(ldr_rdata_data_i));
+    assign wbm_cyc_o = 1'b0;
+    assign wbm_stb_o = 1'b0;
+    assign wbm_we_o  = 1'b0;
+    assign wbm_sel_o = '0;
+    assign wbm_adr_o = '0;
+    assign wbm_dat_o = '0;
+    assign wbm_cti_o = '0;
+    assign wbm_bte_o = '0;
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire wbm_unused = &{1'b0, wbm_dat_i, wbm_ack_i, wbm_err_i};
+    /* verilator lint_on UNUSEDSIGNAL */
+  end
 
 endmodule

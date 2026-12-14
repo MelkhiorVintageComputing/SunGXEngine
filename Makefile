@@ -7,6 +7,7 @@
 #   make test T=reg   only the tests whose name contains "reg"
 #   make test FLAGS=-v  show notes, and why pending tests fail
 #   make test MEM_DW=128 VRAM_LOG2=22
+#   make test MEM_PORT=litedram   the VRAM over a LiteDRAM native port
 #   make test-all     every configuration in TEST_ALL
 #   make wave T=...   run with tracing -> build/waves/<test>.vcd
 #   make list         list the registered tests
@@ -33,6 +34,11 @@ CHUNK        ?= 32
 HAS_SYS_REGS ?= 1
 HAS_POLY     ?= 1
 RTY_CLKS     ?= 0
+MEM_PORT     ?= wishbone
+ifeq ($(filter $(MEM_PORT),wishbone litedram),)
+$(error MEM_PORT must be wishbone or litedram)
+endif
+LITEDRAM := $(if $(filter litedram,$(MEM_PORT)),1,0)
 ifeq ($(filter $(MEM_DW),64 128),)
 $(error MEM_DW must be 64 or 128)
 endif
@@ -44,7 +50,7 @@ GX_DOC := Inputs/doc/SunGX_Analysis/generated
 
 TOP    := tb_top
 BUILD  := build
-CFG    := dw$(MEM_DW)_v$(VRAM_LOG2)$(if $(filter-out 32,$(CHUNK)),_c$(CHUNK))$(if $(filter 0,$(HAS_SYS_REGS)),_nosys)$(if $(filter 0,$(HAS_POLY)),_nopoly)$(if $(filter-out 0,$(RTY_CLKS)),_rty$(RTY_CLKS))
+CFG    := dw$(MEM_DW)_v$(VRAM_LOG2)$(if $(filter-out 32,$(CHUNK)),_c$(CHUNK))$(if $(filter 0,$(HAS_SYS_REGS)),_nosys)$(if $(filter 0,$(HAS_POLY)),_nopoly)$(if $(filter-out 0,$(RTY_CLKS)),_rty$(RTY_CLKS))$(if $(filter 1,$(LITEDRAM)),_ldr)
 OBJDIR := $(BUILD)/obj_dir_$(CFG)
 BIN    := $(OBJDIR)/gxe_tb
 LAYOUT := $(BUILD)/gx_layout.csv
@@ -59,22 +65,24 @@ RTL    := $(RTL_DIR)/gxe_pkg.sv \
           $(RTL_DIR)/gxe_edge.sv \
           $(RTL_DIR)/gxe_engine.sv \
           $(RTL_DIR)/gxe_wbm.sv \
+          $(RTL_DIR)/gxe_litedram.sv \
           $(RTL_DIR)/gxe_top.sv
 TB_SV  := tb/sv/tb_top.sv
 CPP_SRCS := $(wildcard $(TB_CPP)/*.cpp) $(wildcard $(TB_CPP)/tests/*.cpp)
 CPP_HDRS := $(wildcard $(TB_CPP)/*.h)
 
 SYNTH_TOPS    := gxe_fifo gxe_fbc gxe_sys gxe_edge
-SYNTH_TOPS_DW := gxe_engine gxe_wbm gxe_top
+SYNTH_TOPS_DW := gxe_engine gxe_wbm gxe_litedram gxe_top
 
 T     ?=
 FLAGS ?=
 
 GEN := -GMEM_DW=$(MEM_DW) -GVRAM_LOG2=$(VRAM_LOG2) -GCHUNK=$(CHUNK) \
-       -GHAS_SYS_REGS=1\'b$(HAS_SYS_REGS) -GHAS_POLY=1\'b$(HAS_POLY) -GRTY_CLKS=$(RTY_CLKS)
+       -GHAS_SYS_REGS=1\'b$(HAS_SYS_REGS) -GHAS_POLY=1\'b$(HAS_POLY) -GRTY_CLKS=$(RTY_CLKS) \
+       -GLITEDRAM=1\'b$(LITEDRAM)
 VFLAGS := --cc --exe --build --trace -Wall \
           --top-module $(TOP) $(GEN) -Mdir $(OBJDIR) -o gxe_tb \
-          -CFLAGS "-I$(CURDIR)/$(TB_CPP) -I$(CURDIR)/$(GX_DOC) -DMEM_DW=$(MEM_DW) -DVRAM_LOG2=$(VRAM_LOG2) -DCHUNK=$(CHUNK) -DHAS_SYS_REGS=$(HAS_SYS_REGS) -DHAS_POLY=$(HAS_POLY) -DRTY_CLKS=$(RTY_CLKS) -DGXE_LAYOUT='\"$(CURDIR)/$(LAYOUT)\"' -DGXE_TRACES='\"$(CURDIR)/work/traces\"' -O2 -std=c++14 -Wall -Wno-unused-parameter"
+          -CFLAGS "-I$(CURDIR)/$(TB_CPP) -I$(CURDIR)/$(GX_DOC) -DMEM_DW=$(MEM_DW) -DVRAM_LOG2=$(VRAM_LOG2) -DCHUNK=$(CHUNK) -DHAS_SYS_REGS=$(HAS_SYS_REGS) -DHAS_POLY=$(HAS_POLY) -DRTY_CLKS=$(RTY_CLKS) -DLITEDRAM=$(LITEDRAM) -DGXE_LAYOUT='\"$(CURDIR)/$(LAYOUT)\"' -DGXE_TRACES='\"$(CURDIR)/work/traces\"' -O2 -std=c++14 -Wall -Wno-unused-parameter"
 
 .PHONY: all test test-all wave lint lint-icarus synth list clean qemu traces litex-probe cosim ooc
 
@@ -91,17 +99,20 @@ $(BIN): $(RTL) $(TB_SV) $(CPP_SRCS) $(CPP_HDRS) Makefile
 test: $(BIN) $(LAYOUT)
 	$(BIN) $(FLAGS) $(T)
 
-# MEM_DW:VRAM_LOG2:CHUNK:HAS_SYS_REGS:HAS_POLY:RTY_CLKS
-TEST_ALL := 64:20:32:1:1:0 128:20:32:1:1:0 64:22:32:1:1:0 128:21:16:1:1:0 128:20:32:0:1:0 \
-            64:20:8:1:1:0 64:20:32:1:1:40 64:20:32:1:0:0 128:20:32:0:0:40
+# MEM_DW:VRAM_LOG2:CHUNK:HAS_SYS_REGS:HAS_POLY:RTY_CLKS:MEM_PORT (w or l)
+TEST_ALL := 64:20:32:1:1:0:w 128:20:32:1:1:0:w 64:22:32:1:1:0:w 128:21:16:1:1:0:w 128:20:32:0:1:0:w \
+            64:20:8:1:1:0:w 64:20:32:1:1:40:w 64:20:32:1:0:0:w 128:20:32:0:0:40:w \
+            64:20:32:1:1:0:l 128:22:32:1:1:0:l 128:20:32:0:1:0:l 64:20:8:1:0:40:l
 
 test-all:
 	@mkdir -p $(BUILD); for c in $(TEST_ALL); do \
-	  IFS=: read dw v ch sys poly rty <<< "$$c"; \
-	  log=$(BUILD)/test-dw$${dw}_v$${v}_c$${ch}_s$${sys}_p$${poly}_r$${rty}.log; \
-	  printf '%-82s ' "MEM_DW=$$dw VRAM_LOG2=$$v CHUNK=$$ch HAS_SYS_REGS=$$sys HAS_POLY=$$poly RTY_CLKS=$$rty"; \
+	  IFS=: read dw v ch sys poly rty port <<< "$$c"; \
+	  mp=$$([ "$$port" = l ] && echo litedram || echo wishbone); \
+	  log=$(BUILD)/test-dw$${dw}_v$${v}_c$${ch}_s$${sys}_p$${poly}_r$${rty}_$${port}.log; \
+	  printf '%-92s ' "MEM_DW=$$dw VRAM_LOG2=$$v CHUNK=$$ch HAS_SYS_REGS=$$sys HAS_POLY=$$poly RTY_CLKS=$$rty MEM_PORT=$$mp"; \
 	  if $(MAKE) --no-print-directory test MEM_DW=$$dw VRAM_LOG2=$$v CHUNK=$$ch \
-	       HAS_SYS_REGS=$$sys HAS_POLY=$$poly RTY_CLKS=$$rty FLAGS="$(FLAGS) --no-colour" T="$(T)" > $$log 2>&1; then \
+	       HAS_SYS_REGS=$$sys HAS_POLY=$$poly RTY_CLKS=$$rty MEM_PORT=$$mp \
+	       FLAGS="$(FLAGS) --no-colour" T="$(T)" > $$log 2>&1; then \
 	    tail -n 1 $$log; \
 	  else \
 	    echo "FAILED, see $$log"; tail -n 20 $$log; exit 1; \
@@ -117,7 +128,7 @@ list: $(BIN)
 
 lint:
 	@for dw in 64 128; do for v in 20 22; do for ch in 8 32; do for sys in 0 1; do \
-	  g="-GMEM_DW=$$dw -GVRAM_LOG2=$$v -GCHUNK=$$ch -GHAS_SYS_REGS=1'b$$sys -GRTY_CLKS=$$((sys * 40)) -GHAS_POLY=1'b$$((ch / 32))"; \
+	  g="-GMEM_DW=$$dw -GVRAM_LOG2=$$v -GCHUNK=$$ch -GHAS_SYS_REGS=1'b$$sys -GRTY_CLKS=$$((sys * 40)) -GHAS_POLY=1'b$$((ch / 32)) -GLITEDRAM=1'b$$((v / 22))"; \
 	  $(VERILATOR) --lint-only -Wall $$g --top-module gxe_top $(RTL) || exit 1; \
 	  $(VERILATOR) --lint-only -Wall $$g --top-module $(TOP) $(RTL) $(TB_SV) || exit 1; \
 	done; done; done; done
@@ -139,6 +150,12 @@ synth:
 	       > $(BUILD)/synth-$$top-$$dw.log 2>&1; then echo "elaborates"; \
 	  else echo "FAILED"; cat $(BUILD)/synth-$$top-$$dw.log; exit 1; fi; \
 	done; done
+	@for dw in 64 128; do \
+	  printf '%-16s MEM_DW=%-4s ' gxe_top "$$dw"; \
+	  if $(YOSYS) -q -p "read_verilog -sv $(RTL); chparam -set MEM_DW $$dw -set LITEDRAM 1 gxe_top; hierarchy -check -top gxe_top; proc; opt" \
+	       > $(BUILD)/synth-gxe_top-$$dw-ldr.log 2>&1; then echo "elaborates (LITEDRAM=1)"; \
+	  else echo "FAILED"; cat $(BUILD)/synth-gxe_top-$$dw-ldr.log; exit 1; fi; \
+	done
 
 # QEMU with the cg6 model, under work/ (scripts/setup-qemu.sh), and the
 # register traces the trace_ tests replay.
@@ -166,14 +183,16 @@ cosim:
 # (no pin or width warnings on the instance allowed) and elaborated by Yosys.
 LITEX_PYTHON ?= python3
 litex-probe:
-	@for dw in 64 128; do \
-	  out=$(BUILD)/litex-probe-$$dw; \
-	  $(LITEX_PYTHON) litex/probe.py $$out --mem-dw $$dw > $$out.log 2>&1 || { cat $$out.log; exit 1; }; \
+	@for v in 64:wb 128:wb 64:ldr 128:ldr; do \
+	  IFS=: read dw port <<< "$$v"; \
+	  out=$(BUILD)/litex-probe-$$dw-$$port; \
+	  opt=$$([ $$port = ldr ] && echo --ldr); \
+	  $(LITEX_PYTHON) litex/probe.py $$out --mem-dw $$dw $$opt > $$out.log 2>&1 || { cat $$out.log; exit 1; }; \
 	  $(VERILATOR) --lint-only -Wall -Wno-fatal --top-module probe $(RTL) $$out/probe.v > $$out.lint 2>&1 || { cat $$out.lint; exit 1; }; \
 	  if grep -iE '%Error|port connection|PINMISSING|PINNOTFOUND' $$out.lint; then exit 1; fi; \
 	  $(YOSYS) -q -p "read_verilog -sv $(RTL) $$out/probe.v; hierarchy -check -top probe; proc; opt" \
 	    > $$out.yosys 2>&1 || { cat $$out.yosys; exit 1; }; \
-	  echo "MEM_DW=$$dw: LiteX SoC generated, linted and elaborated"; \
+	  echo "MEM_DW=$$dw $$port: LiteX SoC generated, linted and elaborated"; \
 	done
 
 # Vivado out of context, -1 speed grade: Fmax and area of gxe_top.  The gate

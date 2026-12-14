@@ -55,13 +55,13 @@ WORKLOADS = {
     # OpenWindows 2.0: xnews, olwm, a cmdtool and the File Manager
     "openwin": SUNOS + ["--keys", LOGIN + "setenv OPENWINHOME /usr/openwin\\n"
                         "@30 /usr/openwin/bin/openwin\\n"],
-    # The mouse in OpenWindows (xnews scales 4-pixel moves by about 1.5):
+    # The mouse in OpenWindows (xnews doubles 4-pixel moves, one at a time):
     # drag the File Manager by its title bar, then hold olwm's workspace
     # menu open over the background
     "openwin-mouse": SUNOS + ["--keys", LOGIN + "setenv OPENWINHOME /usr/openwin\\n"
                               "@30 /usr/openwin/bin/openwin\\n"
-                              "!jump -1200 -1000\\n!move 267 88\\n"
-                              "!down left\\n!move 200 133\\n!up left\\n"
+                              "!jump -1200 -1000\\n!move 150 65\\n"
+                              "!down left\\n!move 150 100\\n!up left\\n"
                               "!move 200 -100\\n!down right\\n"],
 }
 DEFAULT = ["boot", "scroll"]

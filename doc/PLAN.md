@@ -391,12 +391,17 @@ tests hold each configuration to that, so a regression fails them.
 
 `make ooc` (Vivado 2025.2, out of context, place and route, 9.09 ns):
 
-| Part | `MEM_DW` | Sys regs | Rasteriser | Fmax | LUTs (of them LUT RAM) | FFs | BRAM36 |
-|---|--:|:-:|:-:|--:|--:|--:|--:|
-| XC7A100T-1 | 64 | yes | yes | 117.0 | 9,330 (736) | 4,946 | 0.5 |
-| XC7A100T-1 | 128 | yes | yes | 115.6 | 10,179 (996) | 5,079 | 0.5 |
-| XC7A35T-1 | 128 | no | yes | 115.4 | 9,777 (964) | 4,561 | 0 |
-| XC7A35T-1 | 128 | no | no | 116.1 | 7,059 (964) | 3,076 | 0 |
+| Part | `MEM_DW` | Port | Sys regs | Rasteriser | Fmax | LUTs (of them LUT RAM) | FFs | BRAM36 |
+|---|--:|:-:|:-:|:-:|--:|--:|--:|--:|
+| XC7A100T-1 | 64 | Wishbone | yes | yes | 117.5 | 9,372 (784) | 4,950 | 0.5 |
+| XC7A100T-1 | 128 | Wishbone | yes | yes | 112.0 | 10,270 (1,092) | 5,085 | 0.5 |
+| XC7A35T-1 | 128 | Wishbone | no | yes | 114.9 | 9,867 (1,060) | 4,562 | 0 |
+| XC7A35T-1 | 128 | Wishbone | no | no | 114.7 | 7,134 (1,060) | 3,079 | 0 |
+| XC7A100T-1 | 64 | LiteDRAM | yes | yes | 116.1 | 9,420 (792) | 4,976 | 0.5 |
+| XC7A35T-1 | 128 | LiteDRAM | no | yes | 112.2 | 9,922 (1,068) | 4,588 | 0 |
+
+(With WBUF's second slot, M9; `make ooc OOC_EXTRA="LITEDRAM=1'b1"` for the
+LiteDRAM rows.)
 
 The first run gave 93.6 MHz and 12.9k LUTs on the A35T. The fixes: the
 vertices' bounding box, BLIT's offsets and the rectangle test are worked out
@@ -408,6 +413,22 @@ of 32 × `MEM_DW` flip-flops. On the A35T the engine is 47% of the LUTs with
 the rasteriser, 34% without; the four edge walkers are about 2.6k LUTs and
 the FBC (registers, classifier, queues) about 3.8k. The budget against what
 SBusFPGA's `cg6_accel` uses today still needs that design's own build.
+
+M8, rest: `perf_font` (8×16 text, 9 clocks a FONT word) and
+`perf_planemask_fill` settle the queue depths and the PLANEMASK cost (§9).
+
+M9: `gxe_litedram` (RD5480's port without its BLT abort) drives a LiteDRAM
+native port (`LITEDRAM = 1`, `make test MEM_PORT=litedram`), checked
+against RD5480's DDR3 model (`tb/cpp/ldr.*`, which flags protocol errors).
+`test-all` runs four LiteDRAM configurations beside the nine Wishbone ones,
+13 × 65 tests. WBUF now has two slots, so a chunk's write drains while the
+next chunk is computed: on LiteDRAM that took a fill from 1.44 to 1.13
+clocks a word and text from 19.5 to 9.5 clocks a FONT word; on Wishbone it
+changes nothing. A chunk that reads still waits for its data (BLIT and
+read-modify-write 1.4-1.7 at 32-word chunks); reading the next chunk ahead
+would need SBUF and DBUF doubled too, for a scroll that already takes 2 ms.
+`GXEAccel` takes its own crossbar port directly (`native=False` keeps the
+Wishbone converter), and `make litex-probe` elaborates both forms.
 
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.

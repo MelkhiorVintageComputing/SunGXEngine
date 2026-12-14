@@ -16,11 +16,12 @@
 # QEMU's -snapshot keeps unchanged.  --no-trace saves no .trace (long runs).
 #
 # A line starting with "!" is a mouse step instead of text: "!move DX DY"
-# (relative, in steps of at most 4 pixels, a quarter of a second apart so
-# that the guest reads each on its own: pointer acceleration depends on
-# how steps are grouped, so this keeps the pointer's path the same however
-# fast the guest runs), "!jump DX DY" (in large fast steps, for moving into
-# a corner, where the screen's edge stops the pointer anyway), "!down B",
+# (relative, in steps of at most 4 pixels, each sent only once the guest has
+# dealt with the one before: the card has been accessed since, then been
+# quiet for a moment, up to 2 s.  Pointer acceleration depends on how steps
+# are grouped, so this keeps the pointer's path the same however fast the
+# guest runs), "!jump DX DY" (in large fast steps, for moving into a
+# corner, where the screen's edge stops the pointer anyway), "!down B",
 # "!up B", "!click B", with B one of left, middle, right.  It may carry
 # "@N " too.
 #
@@ -114,11 +115,26 @@ def send_keys(q, text):
         time.sleep(0.05)
 
 
-def mouse(q, cmd):
+def wait_taken(log, quiet=0.15, timeout=2.0):
+    """After a mouse step: wait for card traffic (the guest moving its
+    pointer), then for `quiet` seconds without any, at most `timeout`."""
+    size = lambda: os.path.getsize(log) if os.path.exists(log) else 0
+    t0, n0 = time.time(), size()
+    last, since = n0, time.time()
+    while time.time() - t0 < timeout:
+        time.sleep(0.02)
+        n = size()
+        if n != last:
+            last, since = n, time.time()
+        elif n != n0 and time.time() - since >= quiet:
+            return
+
+
+def mouse(q, cmd, log):
     w = cmd.split()
     if w[0] in ("move", "jump"):
         dx, dy = int(w[1]), int(w[2])
-        step, pause = (4, 0.25) if w[0] == "move" else (100, 0.05)
+        step = 4 if w[0] == "move" else 100
         while dx or dy:
             sx = max(-step, min(step, dx))
             sy = max(-step, min(step, dy))
@@ -126,7 +142,10 @@ def mouse(q, cmd):
                 {"type": "rel", "data": {"axis": "x", "value": sx}},
                 {"type": "rel", "data": {"axis": "y", "value": sy}}])
             dx, dy = dx - sx, dy - sy
-            time.sleep(pause)
+            if w[0] == "move":
+                wait_taken(log)
+            else:
+                time.sleep(0.05)
     elif w[0] in ("down", "up", "click"):
         for down in ([True, False] if w[0] == "click" else [w[0] == "down"]):
             q.cmd("input-send-event", events=[
@@ -203,7 +222,7 @@ def main():
             if m:
                 settle, line = float(m[1]), line[m.end():]
             if line.startswith("!"):
-                mouse(q, line[1:].strip())
+                mouse(q, line[1:].strip(), log)
             else:
                 send_keys(q, line)
             if not wait_quiet(log, settle, a.timeout):

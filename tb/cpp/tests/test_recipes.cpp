@@ -69,17 +69,25 @@ TEST(mem_planemask_rmw) {
   CHECK_EQ(gx_compare(env), std::string());
 }
 
-// Rows of a wide fill go out as bursts.
+// Rows of a wide fill go out as bursts (Wishbone) or runs of commands (LiteDRAM).
 TEST(mem_fill_bursts) {
   gx_setup(env, 52);
   env.fb().clear_log();
   env.drv().fill_rect(0, 0, 1151, 3, 0x11);
   CHECK_DRV(env.drv().wait_idle());
-  size_t burst = 0;
-  for (const auto& a : env.fb().log())
-    if (a.cti == WbFbMem::kCtiIncr) burst++;
-  note(std::to_string(burst) + " of " + std::to_string(env.fb().writes()) + " beats in bursts");
-  CHECK(burst * 2 > env.fb().writes());
+  if (env.litedram()) {
+    // a command per word; cmd.last ends each run (a chunk)
+    const size_t runs = env.ldr()->last_flags();
+    note(std::to_string(env.ldr()->commands()) + " commands in " + std::to_string(runs) + " runs");
+    CHECK_EQ(env.ldr()->commands(), env.fb().writes());
+    CHECK(runs * 2 < env.fb().writes());
+  } else {
+    size_t burst = 0;
+    for (const auto& a : env.fb().log())
+      if (a.cti == WbFbMem::kCtiIncr) burst++;
+    note(std::to_string(burst) + " of " + std::to_string(env.fb().writes()) + " beats in bursts");
+    CHECK(burst * 2 > env.fb().writes());
+  }
   CHECK_EQ(gx_compare(env), std::string());
 }
 

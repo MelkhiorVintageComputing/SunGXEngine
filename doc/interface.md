@@ -11,7 +11,8 @@ in §5, where the spec leaves room or the engine differs on purpose.
 
 | Parameter | Default | Values | Meaning |
 |---|---|---|---|
-| `MEM_DW` | 64 | 64, 128 | framebuffer master data width |
+| `MEM_DW` | 64 | 64, 128 | VRAM port data width |
+| `LITEDRAM` | 0 | 0, 1 | VRAM port: 0 the Wishbone master `wbm_*`, 1 a LiteDRAM native user port `ldr_*` (§4) |
 | `VRAM_LOG2` | 20 | 20, 21, 22 | VRAM size, 1 / 2 / 4 MiB |
 | `CHUNK` | 32 | 8 to 32 | longest burst the engine asks for, in bus words |
 | `CQ_DEPTH`, `AQ_DEPTH` | 16, 16 | powers of two | command queue, attribute-set queue |
@@ -32,7 +33,8 @@ All synchronous to `clk_i`. `rst_i` is synchronous and active high.
 | `wbs_fbc_*` | 32-bit Wishbone B4 classic slave; `adr[10:0]` word address; ACK, ERR (never), RTY (only with `RTY_CLKS`) | FBC at card `0x700000` (words 0-1023), TEC at `0x701000` (words 1024-2047) |
 | `wbs_sys_*` | 32-bit Wishbone B4 classic slave; `adr[18:0]` word address | card `0x200000`-`0x3FFFFF`: DAC `0x200000`, FHC `0x300000`, THC `0x301000` |
 | `wbm_*` | Wishbone B4 classic master, `MEM_DW` data bits, `adr` in bus words | CTI incrementing bursts (`010`, last beat `111`); BTE always linear |
-| `fb_base_i` | 32 bits, byte address | where VRAM offset 0 is on the master bus; must be a multiple of `MEM_DW/8` (the low bits are ignored) |
+| `ldr_*` | LiteDRAM native user port, `MEM_DW` data bits: `cmd` (`valid`, `ready`, `we`, `last`, `addr` in bus words), `wdata` (`valid`, `ready`, `data`, `we` byte enables), `rdata` (`valid`, `ready`, `data`) | with `LITEDRAM = 1`; the other port's outputs are held at 0 (§4) |
+| `fb_base_i` | 32 bits, byte address | where VRAM offset 0 is on the VRAM port; must be a multiple of `MEM_DW/8` (the low bits are ignored) |
 | `ext_config_i`, `ext_vblank_i` | | used only with `HAS_SYS_REGS = 0`: FHC.CONFIG as the integrator's FHC holds it (RES picks the pitch), and a one-clock pulse per vertical blank (sets MISC.VBLANK_OCCURRED) |
 | `irq_o` | | HCMISC.INT & HCMISC.INTEN; level, cleared by writing INT = 1 |
 | `busy_o` | | something is queued or being drawn, from the clock after the access that queued it. Hold direct host accesses to VRAM while it is high (below) |
@@ -110,6 +112,25 @@ some planes. PIXELMASK and the ends of a span become byte selects, not
 reads. A span whose PIXELMASK is all zeroes, or with BWRITE0 disabled,
 moves nothing. An `ERR` ends the beat like `ACK`.
 
+A chunk's write may still be in flight while the next chunk is computed:
+the engine keeps two chunks' worth of write data and owes at most two write
+runs. A read is issued only after every earlier write run has been issued,
+and both ports keep a port's data in command order, so a read sees the
+writes before it.
+
+**LiteDRAM** (`LITEDRAM = 1`, `gxe_litedram`, from RD5480): one command per
+bus word, `cmd.last` on a run's last; the data then moves on the
+controller's schedule. `rdata.ready` is always 1 (LiteDRAM's crossbar cannot
+be held off), and write data is presented whenever some is owed, as
+`wdata.ready` is raised without looking at `wdata.valid`. The port relies on
+LiteDRAM keeping a port's commands in order (its bank lock). Connect it to a
+user port of LiteDRAM's crossbar at `MEM_DW` bits; `fb_base_i` is then a byte
+offset in that port's address space. `rst_i` must reset LiteDRAM too, or
+come only when the engine is idle. Measured against RD5480's DDR3 model
+(`make test MEM_PORT=litedram`), a fill takes 1.13-1.25 clocks a bus word
+and text 9.5 clocks a FONT word, as on Wishbone; a BLIT or a
+read-modify-write 1.4-1.7, because a chunk that reads waits for its data.
+
 ## 5. Behaviour choices
 
 Where the spec leaves room, the engine follows QEMU's cg6 (the co-simulation
@@ -156,5 +177,7 @@ the GX and in QEMU because a FONT row is drawn before the host can get there.
 The engine queues commands, so **the integrator must hold a host access to
 VRAM while `busy_o` is high**. `busy_o` rises the clock after the access that
 queued the work, before the host can start another access, and only falls when
-everything accepted has been written to memory. While the host is in a VRAM
+everything accepted has been written to memory (on LiteDRAM: when the
+controller has taken the last write's data, which it does when it executes
+the write). While the host is in a VRAM
 access it issues no FBC access, so `busy_o` cannot rise again during the wait.

@@ -59,8 +59,32 @@ void Env::bind_models() {
   fp.bte = &d->dut_wbm_bte_o;
   fp.ack = &d->dut_wbm_ack_i;
   fp.err = &d->dut_wbm_err_i;
-  fb_.reset(new WbFbMem(*sim_, sysclk_, fp, cfg_.mem_dw_bytes, cfg_.fb_base,
-                        size_t(1) << cfg_.vram_log2));
+  LdrFbPorts lp;
+  lp.cmd_valid = &d->dut_ldr_cmd_valid_o;
+  lp.cmd_ready = &d->dut_ldr_cmd_ready_i;
+  lp.cmd_we = &d->dut_ldr_cmd_we_o;
+  lp.cmd_last = &d->dut_ldr_cmd_last_o;
+  lp.cmd_addr = &d->dut_ldr_cmd_addr_o;
+  lp.wdata_valid = &d->dut_ldr_wdata_valid_o;
+  lp.wdata_ready = &d->dut_ldr_wdata_ready_i;
+  lp.wdata_data = d->dut_ldr_wdata_data_o.data();
+  lp.wdata_we = &d->dut_ldr_wdata_we_o;
+  lp.rdata_valid = &d->dut_ldr_rdata_valid_i;
+  lp.rdata_ready = &d->dut_ldr_rdata_ready_o;
+  lp.rdata_data = d->dut_ldr_rdata_data_i.data();
+  // Only the port the DUT is built with gets a model; the other's inputs stay 0.
+  const size_t vram = size_t(1) << cfg_.vram_log2;
+  if (cfg_.litedram) {
+    ldr_ = new LdrFbMem(*sim_, sysclk_, lp, cfg_.mem_dw_bytes, cfg_.fb_base, vram);
+    fb_.reset(ldr_);
+    d->dut_wbm_ack_i = 0;
+    d->dut_wbm_err_i = 0;
+  } else {
+    fb_.reset(new WbFbMem(*sim_, sysclk_, fp, cfg_.mem_dw_bytes, cfg_.fb_base, vram));
+    d->dut_ldr_cmd_ready_i = 0;
+    d->dut_ldr_wdata_ready_i = 0;
+    d->dut_ldr_rdata_valid_i = 0;
+  }
   fb_->set_wait_states(cfg_.mem_wait_states);
 
   WbMasterPorts rp;

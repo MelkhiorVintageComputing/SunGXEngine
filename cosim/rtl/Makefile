@@ -31,7 +31,7 @@ RTL_DIR := $(ROOT)/src
 TB_CPP  := $(ROOT)/tb/cpp
 GX_DOC  := $(ROOT)/Inputs/doc/SunGX_Analysis/generated
 RTL     := $(RTL_DIR)/gxe_pkg.sv $(RTL_DIR)/gxe_fifo.sv $(RTL_DIR)/gxe_fbc.sv $(RTL_DIR)/gxe_sys.sv \
-           $(RTL_DIR)/gxe_edge.sv $(RTL_DIR)/gxe_engine.sv $(RTL_DIR)/gxe_wbm.sv $(RTL_DIR)/gxe_top.sv
+           $(RTL_DIR)/gxe_edge.sv $(RTL_DIR)/gxe_engine.sv $(RTL_DIR)/gxe_wbm.sv $(RTL_DIR)/gxe_litedram.sv $(RTL_DIR)/gxe_top.sv
 TOP_SV  := $(ROOT)/tb/sv/tb_top.sv
 
 # Only the parts of the testbench that are not about testing.

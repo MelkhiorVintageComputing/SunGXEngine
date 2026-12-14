@@ -15,8 +15,10 @@
 // DRAW of a rectangle gives its spans directly.  Any other quad (HAS_POLY)
 // is walked a row at a time by four edge walkers (gxe_edge): the row's span
 // is the union of what the active edges give, then clipped.
-// A command is finished before the next one starts, and a chunk before the
-// next one, so read-after-write between them is always in order.
+// A chunk's write may still be in flight when the next chunk, or the next
+// command, starts (WBUF has two slots).  Both ports keep their data in
+// command order (gxe_wbm runs one run at a time; LiteDRAM orders a port's
+// commands), so a read issued after a write sees what it wrote.
 //
 // The pixel arithmetic (gx-spec 3.9): for plane p the ROP nibble is chosen by
 // (FCOLOR[p], BCOLOR[p]), and a plane the plane mask protects uses 1010 (the
@@ -82,7 +84,7 @@ module gxe_engine #(
     S_IDLE, S_ATTR, S_SET1, S_SET2, S_SET3,
     S_ROW, S_ROW2, S_CHUNK,
     S_SRC_ISS, S_SRC_WAIT, S_DST_ISS, S_DST_WAIT,
-    S_COMP, S_WR_WAIT,
+    S_COMP, S_NEXT,
     S_FR_ASM, S_FR_OUT,
     S_PDIV, S_PSTEP, S_PWAIT, S_PWAIT2, S_PROW, S_PROW2
   } state_e;
@@ -245,8 +247,8 @@ module gxe_engine #(
   // The chunk that starts (or, backwards, ends) at cur: its first word, its
   // length, and whether the span goes on after it.  S_CHUNK takes it straight;
   // the following chunks take it registered (nx_*), a clock after cur moves:
-  // a chunk lasts at least two clocks, so it is ready when the write is done,
-  // and the next chunk starts in the clock after.
+  // a chunk lasts at least two clocks (S_COMP, S_NEXT), so it is ready in
+  // S_NEXT.
   logic [WW-1:0] ch_cs, nx_cs_q;
   logic [CW-1:0] ch_nc, nx_nc_q;
   logic          ch_more, nx_more_q;
@@ -286,8 +288,15 @@ module gxe_engine #(
   // ---- buffers -------------------------------------------------------------------
   logic [MEM_DW-1:0]   sbuf [SBD];
   logic [MEM_DW-1:0]   dbuf [CHUNK];
-  logic [MEM_DW-1:0]   wbuf [CHUNK];
-  logic [B-1:0]        wsel [CHUNK];
+  // WBUF has two slots of a chunk each: a chunk is computed into one while
+  // the other's write run is still being pulled by the memory port, so a
+  // port with latency (LiteDRAM) need not drain between chunks.  At most two
+  // write runs are owed (wout_q); a chunk's write waits for its slot.
+  logic [MEM_DW-1:0]   wbuf [2*CHUNK];
+  logic [B-1:0]        wsel [2*CHUNK];
+  logic                wslot_q;      // the slot the chunk being computed fills
+  logic                pslot_q;      // the slot the port pulls from
+  logic [1:0]          wout_q;       // write runs issued, data not all pulled
   logic [CW-1:0]       rbeat_q;
   logic                rd_to_s_q;
   logic [CW-1:0]       k_q;
@@ -305,8 +314,18 @@ module gxe_engine #(
     if (mem_rd_valid_i && !rd_to_s_q && rbeat_q[CW-1:1] == '0) fr_w_q[rbeat_q[0]] <= mem_rd_data_i;
   end
 
-  assign mem_wr_data_o = wbuf[mem_wr_idx_i[$clog2(CHUNK)-1:0]];
-  assign mem_wr_sel_o  = wsel[mem_wr_idx_i[$clog2(CHUNK)-1:0]];
+  assign mem_wr_data_o = wbuf[{pslot_q, mem_wr_idx_i[$clog2(CHUNK)-1:0]}];
+  assign mem_wr_sel_o  = wsel[{pslot_q, mem_wr_idx_i[$clog2(CHUNK)-1:0]}];
+
+  wire wr_issue = mem_cmd_valid_o && mem_cmd_ready_i && mem_cmd_we_o;
+  always_ff @(posedge clk_i) begin
+    wout_q <= wout_q + 2'(wr_issue) - 2'(mem_wr_done_i);
+    if (mem_wr_done_i) pslot_q <= !pslot_q;
+    if (rst_i) begin
+      wout_q  <= '0;
+      pslot_q <= 1'b0;
+    end
+  end
 
   // ---- one word of the chunk: word k_q -------------------------------------------
   logic [MEM_DW-1:0] c_res;
@@ -368,9 +387,9 @@ module gxe_engine #(
   end
 
   always_ff @(posedge clk_i) begin
-    if (st_q == S_COMP) begin
-      wbuf[k_q[$clog2(CHUNK)-1:0]] <= c_res;
-      wsel[k_q[$clog2(CHUNK)-1:0]] <= c_sel;
+    if (st_q == S_COMP && (k_q != '0 || wr_issue)) begin
+      wbuf[{wslot_q, k_q[$clog2(CHUNK)-1:0]}] <= c_res;
+      wsel[{wslot_q, k_q[$clog2(CHUNK)-1:0]}] <= c_sel;
     end
   end
 
@@ -588,14 +607,19 @@ module gxe_engine #(
 
       S_COMP: begin
         // word 0 waits for the write run to be taken (see the header)
-        if (k_q != '0 || mem_cmd_ready_i) begin
+        if (k_q != '0 || wr_issue) begin
           k_q <= k_q + CW'(1);
-          if (k_q == nc_q - CW'(1)) st_q <= S_WR_WAIT;
+          if (k_q == nc_q - CW'(1)) begin
+            wslot_q <= !wslot_q;
+            st_q    <= S_NEXT;
+          end
         end
       end
 
-      S_WR_WAIT: if (mem_wr_done_i) begin
-        // the next chunk of the span, or the next row
+      S_NEXT: begin
+        // The next chunk of the span, or the next row, without waiting for
+        // this chunk's write: its data is pulled from WBUF meanwhile.  A read
+        // issued after it sees it (the ports keep a run's data in order).
         if (more_q) begin
           cs_q   <= nx_cs_q;
           nc_q   <= nx_nc_q;
@@ -678,6 +702,7 @@ module gxe_engine #(
       a_q <= '0;
       dbuf_zero_q <= 1'b0;
       poly_q <= 1'b0;
+      wslot_q <= 1'b0;
     end
   end
 
@@ -695,15 +720,16 @@ module gxe_engine #(
       end
       S_DST_ISS: mem_cmd_valid_o = 1'b1;
       S_COMP: begin
-        // the write run goes with word 0
-        mem_cmd_valid_o = k_q == '0;
+        // the write run goes with word 0, once its WBUF slot is free
+        mem_cmd_valid_o = k_q == '0 && wout_q != 2'd2;
         mem_cmd_we_o    = 1'b1;
       end
       default: ;
     endcase
   end
 
-  assign busy_o = st_q != S_IDLE || cmd_pop_o;
+  // busy until the last write's data has left
+  assign busy_o = st_q != S_IDLE || cmd_pop_o || wout_q != '0;
 
   // ---- unused ------------------------------------------------------------------------
 

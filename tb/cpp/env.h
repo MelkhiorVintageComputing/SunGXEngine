@@ -13,6 +13,7 @@
 #include <string>
 
 #include "gx_driver.h"
+#include "ldr.h"
 #include "ref_gx.h"
 #include "sim.h"
 #include "wb.h"
@@ -39,6 +40,9 @@ namespace rtb {
 #ifndef HAS_POLY
 #define HAS_POLY 1
 #endif
+#ifndef LITEDRAM
+#define LITEDRAM 0
+#endif
 #ifndef RTY_CLKS
 #define RTY_CLKS 0
 #endif
@@ -50,6 +54,7 @@ struct EnvConfig {
   // Deliberately not zero, so a core that forgets to add it is caught.
   uint32_t fb_base = 0x4000'0000;
   int mem_wait_states = 0;
+  bool litedram = LITEDRAM != 0;      // the build's VRAM port
   // HAS_SYS_REGS = 0: what the integrator's FHC would say.
   uint32_t ext_config = 0x6010'0800;
 };
@@ -69,6 +74,9 @@ class Env {
   Sim& sim() { return *sim_; }
   Sim::Clock* sysclk() { return sysclk_; }
   FbMem& fb() { return *fb_; }
+  // The LiteDRAM model, in a MEM_PORT=litedram build; null otherwise.
+  LdrFbMem* ldr() { return ldr_; }
+  bool litedram() const { return cfg_.litedram; }
   WbHost& fbc_host() { return *fbc_; }   // FBC/TEC slave
   WbHost& sys_host() { return *sys_; }   // DAC/FHC/THC slave
   GxDriver& drv() { return *drv_; }
@@ -98,6 +106,7 @@ class Env {
   std::unique_ptr<Sim> sim_;
   Sim::Clock* sysclk_ = nullptr;
   std::unique_ptr<FbMem> fb_;
+  LdrFbMem* ldr_ = nullptr;           // fb_, when it is the LiteDRAM model
   std::unique_ptr<WbHost> fbc_;
   std::unique_ptr<WbHost> sys_;
   std::unique_ptr<GxDriver> drv_;

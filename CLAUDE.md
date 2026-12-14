@@ -7,7 +7,7 @@ Guidance for Claude Code in this repository.
 A synthesizable SystemVerilog engine that software sees as the **Sun GX
 (cg6)** accelerator. It has a 32-bit Wishbone B4 classic slave for FBC/TEC,
 an optional one for DAC/FHC/THC (`HAS_SYS_REGS`), and a 64/128-bit Wishbone
-master to VRAM (LiteDRAM later). It targets Sun-3_FPGA (XC7A100T, the whole
+master or LiteDRAM native port to VRAM. It targets Sun-3_FPGA (XC7A100T, the whole
 Sun-3) and SBusFPGA (XC7A35T) at 100 MHz, so ≥110 MHz out of context on
 Artix-7 -1. The goal is full software compatibility, not silicon
 equivalence. The engine does not hold the bus unless an answer must wait.
@@ -37,6 +37,7 @@ Source `scripts/env.sh` first: the host is shared (4 cores / 16 GiB).
 make test                  # MEM_DW=64 VRAM_LOG2=20 CHUNK=32 HAS_SYS_REGS=1 HAS_POLY=1
 make test T=blit FLAGS=-v  # a subset, with notes
 make test MEM_DW=128 VRAM_LOG2=22 HAS_SYS_REGS=0
+make test MEM_PORT=litedram  # the VRAM over a LiteDRAM native port (DDR3 model)
 make test-all              # every configuration in TEST_ALL; build/test-*.log
 make wave T=<test>         # build/waves/<test>.vcd
 make lint                  # Verilator -Wall over 16 parameter sets: must stay silent
@@ -63,6 +64,7 @@ The traces carry Sun's PROM font and stay in `work/`, uncommitted.
 - `src/gxe_engine.sv`: DRAW, BLIT and FONT, per bus word.
 - `src/gxe_edge.sv`: one quad edge walked a scan line at a time (`HAS_POLY`).
 - `src/gxe_wbm.sv`: Wishbone master (from RD5480).
+- `src/gxe_litedram.sv`: LiteDRAM native port in its place (`LITEDRAM`, from RD5480).
 - `src/gxe_top.sv`.
 - `litex/gxe.py`: LiteX wrappers; `litex/probe.py`: the M1b probe SoC.
   `doc/porting.md`: SBusFPGA and Sun-3_FPGA recipes.
@@ -73,6 +75,7 @@ The traces carry Sun's PROM font and stay in `work/`, uncommitted.
 - `tb/cpp/gx_driver.*`: register access and gx-spec 10 recipes. With a mirror
   set, every FBC/TEC access goes to the model too and reads are compared.
 - `tb/cpp/gx_check.*`: VRAM comparison.
+- `tb/cpp/ldr.*`: LiteDRAM port model with DDR3 timing (from RD5480).
 - Tests: `tb/cpp/tests/test_*.cpp`, prefixes `infra_ layout_ reg_ draw_ blit_ font_
   mem_ recipe_ bus_ trace_ perf_`.
 

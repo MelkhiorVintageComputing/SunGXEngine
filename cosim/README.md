@@ -48,10 +48,11 @@ so processes can interleave differently in the two runs (the OpenWindows
 command streams do). The result must still be the same.
 
 Mouse steps are lines starting with `!` in `--keys` (`scripts/qemu-trace.py`).
-`!move` paces its 4-pixel steps a quarter of a second apart, because
-SunView accelerates the pointer by how many steps arrive together: sent
-faster, the slower RTL run let more steps pile up and the root menu opened
-a few pixels away from QEMU's.
+`!move` sends a 4-pixel step only once the guest has dealt with the last
+one (card traffic, then a moment of quiet). SunView and xnews accelerate the
+pointer by how many steps arrive together: paced by the clock instead, the
+slower RTL run let steps pile up and menus opened a few pixels away from
+QEMU's.
 
 To find the command behind a difference, record the workload's register
 trace (`scripts/qemu-trace.py work/traces/openwin ...`, the same `--keys`),

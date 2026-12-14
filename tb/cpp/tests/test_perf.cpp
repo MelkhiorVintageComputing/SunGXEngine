@@ -18,9 +18,18 @@ namespace {
 
 constexpr int kW = 1152, kH = 900;
 
-// What the engine should reach: a clock per word, plus an idle bus clock per
-// run (a chunk's write, or its read) and three clocks per row.
-constexpr double kCeiling = 1.0 + 1.0 / CHUNK + 3.5 / (kW / (MEM_DW / 8)) + 0.01;
+// What the engine should reach.  Wishbone with no wait states: a clock per
+// word, plus an idle bus clock per run (a chunk's write, or its read) and
+// three clocks per row.  LiteDRAM (the DDR3 model): writes overlap the next
+// chunk's computation, but a chunk that reads waits for its data, so it pays
+// a read latency (about 15 clocks) a chunk; refresh, row changes and
+// read/write turnarounds come on top.
+double ceiling(Env& env, bool reads) {
+  if (!env.litedram()) return 1.0 + 1.0 / CHUNK + 3.5 / (kW / (MEM_DW / 8)) + 0.01;
+  // Measured (doc/PLAN.md M9): writes 1.13-1.25; with reads 1.41-1.68 at
+  // 32-word chunks and 2.2-2.5 at 8, about 11 clocks a chunk of latency.
+  return reads ? 1.35 + 11.0 / CHUNK : 1.25 + 1.5 / CHUNK;
+}
 
 // Clocks from issue to idle, per bus word moved.
 double per_word(Env& env, u64 t0) {
@@ -29,10 +38,10 @@ double per_word(Env& env, u64 t0) {
   return clocks / double(env.fb().accesses());
 }
 
-void report(Env& env, const char* what, double cpw) {
+void report(Env& env, const char* what, double cpw, bool reads) {
   char b[96];
   snprintf(b, sizeof(b), "%s: %.3f clocks per bus word, ceiling %.3f (%zu reads, %zu writes)",
-           what, cpw, kCeiling, env.fb().reads(), env.fb().writes());
+           what, cpw, ceiling(env, reads), env.fb().reads(), env.fb().writes());
   note(b);
 }
 
@@ -46,10 +55,10 @@ TEST(perf_fill) {
   const u64 t0 = env.sim().time_ps();
   d.fill_rect(0, 0, kW - 1, kH - 1, 0x42);
   const double cpw = per_word(env, t0);
-  report(env, "full-screen fill", cpw);
+  report(env, "full-screen fill", cpw, false);
   CHECK_EQ(env.fb().reads(), size_t(0));
   CHECK_EQ(env.fb().writes(), size_t(kW) * kH / size_t(MEM_DW / 8));
-  CHECK(cpw < kCeiling);
+  CHECK(cpw < ceiling(env, false));
   CHECK_EQ(gx_compare(env), std::string());
 }
 
@@ -61,11 +70,11 @@ TEST(perf_blit) {
   const u64 t0 = env.sim().time_ps();
   d.blit(0, 16, 0, 0, kW, kH - 16);   // scroll up a text line
   const double cpw = per_word(env, t0);
-  report(env, "full-screen BLIT", cpw);
+  report(env, "full-screen BLIT", cpw, true);
   CHECK_EQ(env.fb().writes(), size_t(kW) * (kH - 16) / size_t(MEM_DW / 8));
   // a source word per destination word, and at most one more per chunk
   CHECK(env.fb().reads() <= env.fb().writes() + env.fb().writes() / (CHUNK - 1) + kH);
-  CHECK(cpw < kCeiling);   // per word moved, reads and writes counted
+  CHECK(cpw < ceiling(env, true));   // per word moved, reads and writes counted
   CHECK_EQ(gx_compare(env), std::string());
 }
 
@@ -83,9 +92,9 @@ TEST(perf_xor_fill) {
   d.fbc_w(GX_FBC_IRECTABSX, kW - 1);
   d.issue_draw();
   const double cpw = per_word(env, t0);
-  report(env, "full-screen XOR fill", cpw);
+  report(env, "full-screen XOR fill", cpw, true);
   CHECK_EQ(env.fb().reads(), env.fb().writes());
-  CHECK(cpw < kCeiling);
+  CHECK(cpw < ceiling(env, true));
   CHECK_EQ(gx_compare(env), std::string());
 }
 
@@ -107,10 +116,10 @@ TEST(perf_planemask_fill) {
   d.fbc_w(GX_FBC_IRECTABSX, kW - 1);
   d.issue_draw();
   const double cpw = per_word(env, t0);
-  report(env, "full-screen fill, PLANEMASK 0x0f", cpw);
+  report(env, "full-screen fill, PLANEMASK 0x0f", cpw, true);
   CHECK_EQ(env.fb().reads(), env.fb().writes());
   CHECK_EQ(env.fb().writes(), size_t(kW) * kH / size_t(MEM_DW / 8));
-  CHECK(cpw < kCeiling);
+  CHECK(cpw < ceiling(env, true));
   CHECK_EQ(gx_compare(env), std::string());
 }
 

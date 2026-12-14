@@ -48,7 +48,7 @@ def vram_log2_for(hres, vres):
 class GXEngine(Module):
     def __init__(self, platform, mem_dw=128, vram_log2=20, fb_base=0, config=None,
                  hres=1152, chunk=32, cq_depth=16, aq_depth=16, rty_clks=0,
-                 fbid=0x60, fbc_rev=1, has_poly=True, ldr_port=None):
+                 fbid=0x60, fbc_rev=1, has_poly=True, ldr_port=None, dbuf=False):
         if ldr_port is not None:
             mem_dw = ldr_port.data_width
         assert mem_dw in (64, 128)
@@ -64,6 +64,9 @@ class GXEngine(Module):
         # one clock per vertical blank: sets MISC.VBLANK_OCCURRED
         self.vblank = Signal()
         self.busy = Signal()
+        # dbuf: the VRAM is two buffers, buffer 1 in its upper half; bdisp is
+        # 1 while software wants buffer 1 displayed (MISC.BDISP)
+        self.bdisp = Signal()
 
         fb_adr = Signal(32 - lg)
         if ldr_port is None:
@@ -100,7 +103,8 @@ class GXEngine(Module):
         self.specials += Instance("gxe_top",
             p_MEM_DW=mem_dw, p_LITEDRAM=int(ldr_port is not None), p_VRAM_LOG2=vram_log2, p_CHUNK=chunk,
             p_CQ_DEPTH=cq_depth, p_AQ_DEPTH=aq_depth,
-            p_HAS_SYS_REGS=0, p_HAS_POLY=int(has_poly), p_RTY_CLKS=0, p_FBID=fbid, p_FBC_REV=fbc_rev,
+            p_HAS_SYS_REGS=0, p_HAS_POLY=int(has_poly), p_DBUF=int(dbuf), p_RTY_CLKS=0,
+            p_FBID=fbid, p_FBC_REV=fbc_rev,
             i_clk_i=ClockSignal("sys"), i_rst_i=ResetSignal("sys"),
 
             i_wbs_fbc_cyc_i=bus.cyc, i_wbs_fbc_stb_i=bus.stb, i_wbs_fbc_we_i=bus.we,
@@ -116,7 +120,8 @@ class GXEngine(Module):
             **port_pins,
 
             i_fb_base_i=Constant(fb_base, 32), i_ext_config_i=self.config, i_ext_vblank_i=self.vblank,
-            o_irq_o=Signal(), o_busy_o=self.busy, o_vblank_o=Signal(), o_vsync_o=Signal(),
+            o_irq_o=Signal(), o_busy_o=self.busy, o_bdisp_o=self.bdisp,
+            o_vblank_o=Signal(), o_vsync_o=Signal(),
             o_vid_we_o=Signal(), o_vid_sel_o=Signal(2), o_vid_idx_o=Signal(8),
             o_vid_data_o=Signal(32), o_dac_ctrl_o=Signal(32), o_cursor_xy_o=Signal(32),
             o_hcmisc_o=Signal(32), o_timing_o=Signal(192),

@@ -156,16 +156,18 @@ void RefGx::pixel(int x, int y, uint8_t src) {
     case 3: planes = planemask_; break;
     default: planes = 0xff; break;
   }
-  uint8_t& d = vram_[size_t(y) * size_t(pitch()) + size_t(x)];
+  const size_t i = size_t(y) * size_t(pitch()) + size_t(x);
+  const uint8_t d = vram_[rd_base() + i];
   uint8_t out = 0;
   for (int p = 0; p < 8; p++) {
     int f = (fcolor_ >> p) & 1, b = (bcolor_ >> p) & 1;
     int s = (src >> p) & 1, dp = (d >> p) & 1;
     int nib = (rasterop_ >> (4 * (2 * f + b))) & 15;
-    int bit = (planes >> p) & 1 ? (nib >> (2 * s + dp)) & 1 : dp;
-    out |= uint8_t(bit << p);
+    out |= uint8_t(((nib >> (2 * s + dp)) & 1) << p);
   }
-  d = out;
+  // protected planes keep each buffer's own bits
+  if (wr0()) vram_[i] = uint8_t((out & planes) | (vram_[i] & ~planes));
+  if (wr1()) vram_[buf_size() + i] = uint8_t((out & planes) | (vram_[buf_size() + i] & ~planes));
 }
 
 // The span of the current quad on row y (3.5).  OVERLAP: the union of the
@@ -216,12 +218,21 @@ void RefGx::draw() {
   Rect c = screen_clip();
   int64_t y0 = std::min({y_[0], y_[1], y_[2], y_[3]});
   int64_t y1 = std::max({y_[0], y_[1], y_[2], y_[3]});
-  if (bw0_ == 2) return;
+  const bool pick = draw_ == 2;
+  if (!pick && !wr0() && !wr1()) return;
   for (int64_t y = std::max(y0, c.y0); y <= std::min(y1, c.y1); y++) {
     int64_t l, r;
     if (!span(int(y), overlap, &l, &r)) continue;
     l = std::max(l, c.x0);
     r = std::min(r, c.x1);
+    // 3.11: in PICK mode, a hit if any pixel lies inside the clip window
+    if (pick) {
+      if (l <= r) {
+        acc_pick_ = true;
+        return;
+      }
+      continue;
+    }
     // Pattern row and column: the hardware adds PATTALIGN (3.9, conflict #3).
     uint32_t row = uint32_t(y + aligny_) & 15;
     uint32_t bits = (pattern_[row >> 1] >> ((row & 1) ? 0 : 16)) & 0xffff;
@@ -243,10 +254,16 @@ void RefGx::blit() {
   int64_t x1 = std::min({c.x1, int64_t(x_[3]), int64_t(pitch()) - 1 - ddx});
   int64_t y0 = std::max({c.y0, int64_t(y_[2]), -ddy});
   int64_t y1 = std::min({c.y1, int64_t(y_[3]), int64_t(lines()) - 1 - ddy});
-  if (x0 > x1 || y0 > y1 || bw0_ == 2) return;
-  // Copy through a snapshot: overlap in any direction is the hardware's
-  // problem, not the result's (3.6).
-  std::vector<uint8_t> src(vram_);
+  if (x0 > x1 || y0 > y1) return;
+  if (draw_ == 2) {
+    acc_pick_ = true;
+    return;
+  }
+  if (!wr0() && !wr1()) return;
+  // Copy through a snapshot of the read buffer: overlap in any direction is
+  // the hardware's problem, not the result's (3.6).
+  std::vector<uint8_t> src(vram_.begin() + std::ptrdiff_t(rd_base()),
+                           vram_.begin() + std::ptrdiff_t(rd_base() + buf_size()));
   for (int64_t y = y0; y <= y1; y++)
     for (int64_t x = x0; x <= x1; x++)
       pixel(int(x), int(y), src[size_t(y + ddy) * size_t(pitch()) + size_t(x + ddx)]);
@@ -273,7 +290,7 @@ void RefGx::font_write(uint32_t v) {
     if (!(x_[1] < clipminx_ || x_[0] > clipmaxx_ || y_[0] < clipminy_ ||
           y_[0] > clipmaxy_ || x_[0] > x_[1]))
       acc_pick_ = true;
-  } else if (y >= c.y0 && y <= c.y1 && bw0_ != 2) {
+  } else if (y >= c.y0 && y <= c.y1 && (wr0() || wr1())) {
     for (int64_t x = x0; x <= x1; x++) {
       uint32_t n = uint32_t(x - sat16(x_[0]));
       uint8_t s = data_ == 1 ? uint8_t(v >> (24 - 8 * (n & 3)))
@@ -293,7 +310,7 @@ uint32_t RefGx::font_read() {
     for (int i = 0; i < 4; i++) {
       int64_t x = int64_t(sat16(x_[0])) + i;
       if (x >= 0 && x < pitch())
-        v |= uint32_t(vram_[size_t(y) * size_t(pitch()) + size_t(x)]) << (24 - 8 * i);
+        v |= uint32_t(vram_[rd_base() + size_t(y) * size_t(pitch()) + size_t(x)]) << (24 - 8 * i);
     }
   }
   font_advance();
@@ -417,12 +434,8 @@ uint32_t RefGx::read(uint32_t off) {
                       GX_FBC_STATUS_TEC_INTERSECT_FIELD);
       if (exc) return v | 0x80000000u;
       if (!(v & GX_FBC_STATUS_DRAW_HIDDEN_FIELD)) {
-        if (draw_ == 2) {
-          acc_pick_ = true;
-        } else {
-          draw();
-          draws++;
-        }
+        draw();
+        if (draw_ != 2) draws++;
       }
       return v;
     }
@@ -434,12 +447,8 @@ uint32_t RefGx::read(uint32_t off) {
       bool skip = (v & GX_FBC_STATUS_BLIT_DST_HID_FIELD) ||
                   (blit_chk_ == 2 && (v & GX_FBC_STATUS_BLIT_SRC_HID_FIELD));
       if (!skip) {
-        if (draw_ == 2) {
-          acc_pick_ = true;
-        } else {
-          blit();
-          blits++;
-        }
+        blit();
+        if (draw_ != 2) blits++;
       }
       return v;
     }

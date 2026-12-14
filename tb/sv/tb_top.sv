@@ -19,6 +19,7 @@ module tb_top #(
     parameter int CHUNK        = 32,
     parameter bit HAS_SYS_REGS = 1'b1,
     parameter bit HAS_POLY     = 1'b1,
+    parameter bit DBUF         = 1'b0,
     parameter int RTY_CLKS     = 0,
     parameter int UNIT_CLKS    = 1
 ) (
@@ -84,6 +85,7 @@ module tb_top #(
     input  logic         dut_ext_vblank_i,
     output logic         dut_irq_o,
     output logic         dut_busy_o,
+    output logic         dut_bdisp_o,
     output logic         dut_vblank_o,
     output logic         dut_vsync_o,
     output logic         dut_vid_we_o,
@@ -109,7 +111,7 @@ module tb_top #(
 
   gxe_top #(
       .MEM_DW(MEM_DW), .LITEDRAM(LITEDRAM), .VRAM_LOG2(VRAM_LOG2), .CHUNK(CHUNK),
-      .HAS_SYS_REGS(HAS_SYS_REGS), .HAS_POLY(HAS_POLY), .RTY_CLKS(RTY_CLKS),
+      .HAS_SYS_REGS(HAS_SYS_REGS), .HAS_POLY(HAS_POLY), .DBUF(DBUF), .RTY_CLKS(RTY_CLKS),
       .UNIT_CLKS(UNIT_CLKS)
   ) dut (
       .clk_i(clk), .rst_i(rst),
@@ -133,7 +135,8 @@ module tb_top #(
       .ldr_rdata_valid_i(dut_ldr_rdata_valid_i), .ldr_rdata_ready_o(dut_ldr_rdata_ready_o),
       .ldr_rdata_data_i(dut_ldr_rdata_data_i[MEM_DW-1:0]),
       .fb_base_i(dut_fb_base_i), .ext_config_i(dut_ext_config_i), .ext_vblank_i(dut_ext_vblank_i),
-      .irq_o(dut_irq_o), .busy_o(dut_busy_o), .vblank_o(dut_vblank_o), .vsync_o(dut_vsync_o),
+      .irq_o(dut_irq_o), .busy_o(dut_busy_o), .bdisp_o(dut_bdisp_o),
+      .vblank_o(dut_vblank_o), .vsync_o(dut_vsync_o),
       .vid_we_o(dut_vid_we_o), .vid_sel_o(dut_vid_sel_o), .vid_idx_o(dut_vid_idx_o),
       .vid_data_o(dut_vid_data_o), .dac_ctrl_o(dut_dac_ctrl_o), .cursor_xy_o(dut_cursor_xy_o),
       .hcmisc_o(dut_hcmisc_o), .timing_o(dut_timing_o));

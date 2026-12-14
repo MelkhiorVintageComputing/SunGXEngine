@@ -11,6 +11,7 @@ namespace rtb {
 void gx_setup(Env& env, uint64_t seed, int width, int height) {
   RefGx& ref = env.ref();
   ref.has_poly = env.has_poly();
+  ref.dbuf = env.dbuf();
   ref.config = env.has_sys() ? env.drv().fhc_r() : env.cfg().ext_config;
   Rng rng(seed);
   Bytes& img = env.fb().image();

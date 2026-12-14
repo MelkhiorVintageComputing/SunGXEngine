@@ -30,13 +30,25 @@
 // Framebuffer layout (doc/interface.md): pixel (x, y) is byte
 // y * pitch + x of the VRAM, byte lane i of a bus word is address + i.
 // Pitches are multiples of 16, so every row starts on a bus word.
+//
+// Double buffering (DBUF, gx-spec 3.12): the VRAM's upper half is buffer 1.
+// Every read (BLIT source, destination, FONT read) is from BREAD's buffer.
+// A chunk is computed and written once for each buffer BWRITE0/1 enable;
+// the plane mask is the VRAM's write mask on the GX, so a buffer other than
+// BREAD's keeps its own protected planes: with a partial plane mask its words
+// are read first (OBUF) and merged in.
+//
+// PICK (gx-spec 3.11): DRAW and BLIT are walked as usual, without memory
+// accesses, and the first row with pixels inside the clip window is a hit
+// (pick_o, one clock).
 
 module gxe_engine #(
     parameter int MEM_DW     = 64,
     parameter int VRAM_LOG2  = 20,     // 1, 2 or 4 MiB
     parameter int CHUNK      = 32,     // bus words per chunk
     parameter int LEN_W      = $clog2(CHUNK + 2),
-    parameter bit HAS_POLY   = 1'b1    // general quads; else rectangles only
+    parameter bit HAS_POLY   = 1'b1,   // general quads; else rectangles only
+    parameter bit DBUF       = 1'b0    // two buffers, each half the VRAM
 ) (
     input  logic                       clk_i,
     input  logic                       rst_i,
@@ -47,6 +59,7 @@ module gxe_engine #(
     input  gxe_pkg::attr_t             attr_i,
     output logic                       attr_pop_o,
     output logic                       busy_o,
+    output logic                       pick_o,          // PICK: a hit
     output logic                       fontr_valid_o,
     output logic [31:0]                fontr_data_o,
 
@@ -74,16 +87,18 @@ module gxe_engine #(
   localparam int CW  = $clog2(CHUNK + 1);   // chunk index width
   localparam int SBD = CHUNK + 1;           // SBUF depth
 
-  // Lines of VRAM at each pitch: the screen the engine may draw in.
-  localparam int LINES0 = (1 << VRAM_LOG2) / 1024;
-  localparam int LINES1 = (1 << VRAM_LOG2) / 1152;
-  localparam int LINES2 = (1 << VRAM_LOG2) / 1280;
-  localparam int LINES3 = (1 << VRAM_LOG2) / 1600;
+  // Lines of a buffer at each pitch: the screen the engine may draw in.
+  localparam int HV     = VRAM_LOG2 - (DBUF ? 1 : 0);   // a buffer's size, log2
+  localparam int LINES0 = (1 << HV) / 1024;
+  localparam int LINES1 = (1 << HV) / 1152;
+  localparam int LINES2 = (1 << HV) / 1280;
+  localparam int LINES3 = (1 << HV) / 1600;
 
   typedef enum logic [4:0] {
     S_IDLE, S_ATTR, S_SET1, S_SET2, S_SET3,
     S_ROW, S_ROW2, S_CHUNK,
     S_SRC_ISS, S_SRC_WAIT, S_DST_ISS, S_DST_WAIT,
+    S_OWN_ISS, S_OWN_WAIT,
     S_COMP, S_NEXT,
     S_FR_ASM, S_FR_OUT,
     S_PDIV, S_PSTEP, S_PWAIT, S_PWAIT2, S_PROW, S_PROW2
@@ -100,6 +115,7 @@ module gxe_engine #(
   wire [255:0] a_patt = a_q.pattern;
   logic [7:0]   a00_q, a01_q, a10_q, a11_q;   // minterm masks
   logic [31:0]  pixmask_q;
+  logic [7:0]   pm_q;                         // planes written
   logic [1:0]   patt_q;
   logic         nonoverlap_q, mode8_q;
   logic signed [15:0] width_q, lines_q;   // from a_q.res, combinational
@@ -122,6 +138,7 @@ module gxe_engine #(
       gxe_pkg::SEL_MASK:   pm = a_q.planemask;
       default:             pm = 8'hff;
     endcase
+    pm_q <= pm;
     for (int p = 0; p < 8; p++) begin
       r = pm[p] ? a_rop[4*{a_fc[p], a_bc[p]} +: 4] : 4'b1010;
       a00_q[p] <= r[0];
@@ -169,9 +186,20 @@ module gxe_engine #(
     else if (need_d)                       chunk_st = S_DST_ISS;
     else                                   chunk_st = S_COMP;
   end
-  // Nothing can change: no plane or no pixel writable, or buffer 0 disabled.
-  wire noop = !a_q.bwrite0 || pixmask_q == '0 ||
-              (a00_q == 8'h00 && a01_q == 8'hff && a10_q == 8'h00 && a11_q == 8'hff);
+  // Buffers: the first one written, whether there is a second, the one read.
+  wire       rd_buf  = DBUF && a_q.bread;
+  wire       first_t = !a_q.bwrite[0];
+  wire       both_t  = DBUF && a_q.bwrite == 2'b11;
+  // A buffer other than the read one, under a partial plane mask, keeps its
+  // own protected planes: read them first.
+  function automatic logic own_rd(input logic t);
+    own_rd = DBUF && t != rd_buf && pm_q != 8'hff;
+  endfunction
+  // Nothing can change: no buffer, no plane or no pixel writable, or the
+  // result is the destination and only the read buffer is written.
+  wire ident = a00_q == 8'h00 && a01_q == 8'hff && a10_q == 8'h00 && a11_q == 8'hff;
+  wire noop  = a_q.bwrite == 2'b00 || pixmask_q == '0 || pm_q == 8'h00 ||
+               (ident && !both_t && first_t == rd_buf);
 
   // Extremes of four, from the six comparisons side by side (one compare and
   // a select deep, for timing).
@@ -268,7 +296,16 @@ module gxe_engine #(
     nx_nc_q   <= ch_nc;
     nx_more_q <= ch_more;
   end
+  logic          srow0_q;                      // BLIT: the source row is row 0
   logic [15:0]   prow_q;                       // pattern row
+
+  // BLIT reads the source from the word before the chunk's (for the shift).
+  // On source row 0 that word can be before VRAM offset 0, where it wraps to
+  // the last word: it only feeds pixels outside the span, so it is not read
+  // (the run would otherwise go on into the wrong buffer, DBUF).
+  wire [WW-1:0] src_w   = WW'(((VA'(cs_q) << LG) + delta_q) >> LG);
+  wire          src_neg = srow0_q && &src_w;
+
   logic          dbuf_zero_q;                  // FONT read off screen: answer 0
 
 
@@ -298,20 +335,24 @@ module gxe_engine #(
   logic                pslot_q;      // the slot the port pulls from
   logic [1:0]          wout_q;       // write runs issued, data not all pulled
   logic [CW-1:0]       rbeat_q;
-  logic                rd_to_s_q;
+  logic [1:0]          rd_sel_q;     // where read data goes: RD_D, RD_S, RD_O
   logic [CW-1:0]       k_q;
+  logic                tgt_q;        // the buffer this pass writes
+  logic                pass2_q;      // buffer 1's pass follows this one
+  logic                own_q;        // this pass merges OBUF's protected planes
+  localparam logic [1:0] RD_D = 2'd0, RD_S = 2'd1, RD_O = 2'd2;
 
   always_ff @(posedge clk_i) begin
-    if (mem_rd_valid_i && rd_to_s_q)  sbuf[rbeat_q] <= mem_rd_data_i;
+    if (mem_rd_valid_i && rd_sel_q == RD_S) sbuf[rbeat_q] <= mem_rd_data_i;
   end
   // A FONT read takes its two words from fr_w_q, not dbuf: one read port
   // only, so dbuf maps to LUT RAM.
   logic [MEM_DW-1:0]   fr_w_q [2];
   always_ff @(posedge clk_i) begin
-    if (mem_rd_valid_i && !rd_to_s_q) dbuf[rbeat_q[$clog2(CHUNK)-1:0]] <= mem_rd_data_i;
+    if (mem_rd_valid_i && rd_sel_q == RD_D) dbuf[rbeat_q[$clog2(CHUNK)-1:0]] <= mem_rd_data_i;
   end
   always_ff @(posedge clk_i) begin
-    if (mem_rd_valid_i && !rd_to_s_q && rbeat_q[CW-1:1] == '0) fr_w_q[rbeat_q[0]] <= mem_rd_data_i;
+    if (mem_rd_valid_i && rd_sel_q == RD_D && rbeat_q[CW-1:1] == '0) fr_w_q[rbeat_q[0]] <= mem_rd_data_i;
   end
 
   assign mem_wr_data_o = wbuf[{pslot_q, mem_wr_idx_i[$clog2(CHUNK)-1:0]}];
@@ -386,9 +427,23 @@ module gxe_engine #(
     c_sel = covered & pmv;
   end
 
+  // Another buffer than the read one keeps its own protected planes: OBUF
+  // holds its words (DBUF).
+  logic [MEM_DW-1:0] c_out;
+  if (DBUF) begin : g_own
+    logic [MEM_DW-1:0] obuf [CHUNK];
+    always_ff @(posedge clk_i) begin
+      if (mem_rd_valid_i && rd_sel_q == RD_O) obuf[rbeat_q[$clog2(CHUNK)-1:0]] <= mem_rd_data_i;
+    end
+    wire [MEM_DW-1:0] pmrep = {B{pm_q}};
+    assign c_out = own_q ? (c_res & pmrep) | (obuf[k_q[$clog2(CHUNK)-1:0]] & ~pmrep) : c_res;
+  end else begin : g_noown
+    assign c_out = c_res;
+  end
+
   always_ff @(posedge clk_i) begin
     if (st_q == S_COMP && (k_q != '0 || wr_issue)) begin
-      wbuf[{wslot_q, k_q[$clog2(CHUNK)-1:0]}] <= c_res;
+      wbuf[{wslot_q, k_q[$clog2(CHUNK)-1:0]}] <= c_out;
       wsel[{wslot_q, k_q[$clog2(CHUNK)-1:0]}] <= c_sel;
     end
   end
@@ -448,6 +503,7 @@ module gxe_engine #(
     cmd_pop_o       <= 1'b0;
     attr_pop_o      <= 1'b0;
     fontr_valid_o   <= 1'b0;
+    pick_o          <= 1'b0;
 
     if (mem_rd_valid_i) rbeat_q <= rbeat_q + CW'(1);
 
@@ -551,13 +607,17 @@ module gxe_engine #(
       S_SET3: begin
         // Anything to do?
         if (sxl_q > sxr_q || (back_q ? y_q < yend_q : y_q > yend_q) ||
-            (kind_q != gxe_pkg::CMD_FONTR && noop)) begin
+            (kind_q != gxe_pkg::CMD_FONTR && noop && !a_q.pick)) begin
           if (kind_q == gxe_pkg::CMD_FONTR) begin
             st_q <= S_FR_OUT;
             dbuf_zero_q <= 1'b1;
           end else begin
             st_q <= S_IDLE;
           end
+        end else if (a_q.pick && kind_q != gxe_pkg::CMD_FONTR) begin
+          // a rectangle or a BLIT with pixels in the clip window: a hit
+          pick_o <= 1'b1;
+          st_q   <= S_IDLE;
         end else begin
           dbuf_zero_q <= 1'b0;
           st_q <= S_ROW;
@@ -569,6 +629,7 @@ module gxe_engine #(
         // conflict #3).  PATTERNn holds row 2n in 31:16, row 2n+1 in 15:0.
         prow4 = y_q[3:0] + a_q.aligny;
         row_base_q <= times_pitch(VA'(y_q), a_q.res);
+        srow0_q    <= y_q + ddy_q == 16'sd0;
         prow_q <= a_patt[32*prow4[3:1] + (prow4[0] ? 0 : 16) +: 16];
         st_q <= S_ROW2;
       end
@@ -588,22 +649,35 @@ module gxe_engine #(
         more_q <= ch_more;
         cur_q  <= back_q ? ch_cs - WW'(1) : ch_cs + WW'(CHUNK);
         k_q    <= '0;
+        tgt_q   <= first_t;
+        pass2_q <= both_t;
+        own_q   <= own_rd(first_t);
         st_q   <= chunk_st;
       end
 
       S_SRC_ISS: begin
-        rbeat_q   <= '0;
-        rd_to_s_q <= 1'b1;
+        rbeat_q  <= src_neg ? CW'(1) : '0;
+        rd_sel_q <= RD_S;
         if (mem_cmd_ready_i) st_q <= S_SRC_WAIT;
       end
+      // (a partial plane mask always reads the destination, so OBUF's read
+      // follows S_DST_WAIT)
       S_SRC_WAIT: if (mem_rd_done_i) st_q <= need_d ? S_DST_ISS : S_COMP;
 
       S_DST_ISS: begin
-        rbeat_q   <= '0;
-        rd_to_s_q <= 1'b0;
+        rbeat_q  <= '0;
+        rd_sel_q <= RD_D;
         if (mem_cmd_ready_i) st_q <= S_DST_WAIT;
       end
-      S_DST_WAIT: if (mem_rd_done_i) st_q <= kind_q == gxe_pkg::CMD_FONTR ? S_FR_ASM : S_COMP;
+      S_DST_WAIT: if (mem_rd_done_i)
+        st_q <= kind_q == gxe_pkg::CMD_FONTR ? S_FR_ASM : own_q ? S_OWN_ISS : S_COMP;
+
+      S_OWN_ISS: begin
+        rbeat_q  <= '0;
+        rd_sel_q <= RD_O;
+        if (mem_cmd_ready_i) st_q <= S_OWN_WAIT;
+      end
+      S_OWN_WAIT: if (mem_rd_done_i) st_q <= S_COMP;
 
       S_COMP: begin
         // word 0 waits for the write run to be taken (see the header)
@@ -611,7 +685,16 @@ module gxe_engine #(
           k_q <= k_q + CW'(1);
           if (k_q == nc_q - CW'(1)) begin
             wslot_q <= !wslot_q;
-            st_q    <= S_NEXT;
+            if (pass2_q) begin
+              // the same chunk again, for buffer 1
+              pass2_q <= 1'b0;
+              tgt_q   <= 1'b1;
+              own_q   <= own_rd(1'b1);
+              k_q     <= '0;
+              st_q    <= own_rd(1'b1) ? S_OWN_ISS : S_COMP;
+            end else begin
+              st_q    <= S_NEXT;
+            end
           end
         end
       end
@@ -626,6 +709,9 @@ module gxe_engine #(
           more_q <= nx_more_q;
           cur_q  <= back_q ? nx_cs_q - WW'(1) : nx_cs_q + WW'(CHUNK);
           k_q    <= '0;
+          tgt_q   <= first_t;
+          pass2_q <= both_t;
+          own_q   <= own_rd(first_t);
           st_q   <= chunk_st;
         end else if (poly_q) begin
           st_q <= S_PSTEP;
@@ -639,7 +725,7 @@ module gxe_engine #(
 
       // ---- quads: a row at a time --------------------------------------------
       S_PDIV: begin
-        if (noop || y_q > yend_q) st_q <= S_IDLE;
+        if ((noop && !a_q.pick) || y_q > yend_q) st_q <= S_IDLE;
         else if (&e_ready)        st_q <= S_PROW;
       end
 
@@ -663,8 +749,16 @@ module gxe_engine #(
         sxl_q <= smax(pl_q, cx0_q);
         sxr_q <= smin(pr_q, cx1_q);
         if (pany_q && y_q >= cy0_q && pl_q <= pr_q && pl_q <= cx1_q &&
-            cx0_q <= pr_q && cx0_q <= cx1_q) st_q <= S_ROW;
-        else                                 st_q <= S_PSTEP;
+            cx0_q <= pr_q && cx0_q <= cx1_q) begin
+          if (a_q.pick) begin
+            pick_o <= 1'b1;
+            st_q   <= S_IDLE;
+          end else begin
+            st_q   <= S_ROW;
+          end
+        end else begin
+          st_q <= S_PSTEP;
+        end
       end
 
       S_PSTEP: begin
@@ -698,7 +792,11 @@ module gxe_engine #(
       fontr_valid_o <= 1'b0;
       fontr_data_o <= '0;
       rbeat_q <= '0;
-      rd_to_s_q <= 1'b0;
+      rd_sel_q <= RD_D;
+      pick_o <= 1'b0;
+      tgt_q <= 1'b0;
+      pass2_q <= 1'b0;
+      own_q <= 1'b0;
       a_q <= '0;
       dbuf_zero_q <= 1'b0;
       poly_q <= 1'b0;
@@ -707,22 +805,34 @@ module gxe_engine #(
   end
 
   // ---- memory port requests ------------------------------------------------------
+  // A word in buffer b: buffer 1 is the upper half (DBUF).  The engine's
+  // addresses are inside a buffer: rows are clipped to its lines.
+  function automatic logic [WW-1:0] in_buf(input logic [WW-1:0] w, input logic b);
+    in_buf = w;
+    if (DBUF) in_buf[WW-1] = b;
+  endfunction
+
   always_comb begin
     mem_cmd_valid_o = 1'b0;
     mem_cmd_we_o    = 1'b0;
-    mem_cmd_word_o  = cs_q;
+    mem_cmd_word_o  = in_buf(cs_q, rd_buf);
     mem_cmd_len_o   = LEN_W'(nc_q);
     case (st_q)
       S_SRC_ISS: begin
         mem_cmd_valid_o = 1'b1;
-        mem_cmd_word_o  = WW'(((VA'(cs_q) << LG) + delta_q) >> LG);
-        mem_cmd_len_o   = LEN_W'(nc_q) + LEN_W'(1);
+        mem_cmd_word_o  = in_buf(src_neg ? '0 : src_w, rd_buf);
+        mem_cmd_len_o   = src_neg ? LEN_W'(nc_q) : LEN_W'(nc_q) + LEN_W'(1);
       end
       S_DST_ISS: mem_cmd_valid_o = 1'b1;
+      S_OWN_ISS: begin
+        mem_cmd_valid_o = 1'b1;
+        mem_cmd_word_o  = in_buf(cs_q, tgt_q);
+      end
       S_COMP: begin
         // the write run goes with word 0, once its WBUF slot is free
         mem_cmd_valid_o = k_q == '0 && wout_q != 2'd2;
         mem_cmd_we_o    = 1'b1;
+        mem_cmd_word_o  = in_buf(cs_q, tgt_q);
       end
       default: ;
     endcase

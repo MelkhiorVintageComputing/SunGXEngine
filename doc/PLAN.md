@@ -433,6 +433,21 @@ would need SBUF and DBUF doubled too, for a scroll that already takes 2 ms.
 `GXEAccel` takes its own crossbar port directly (`native=False` keeps the
 Wishbone converter), and `make litex-probe` elaborates both forms.
 
+M10: double buffering (`DBUF = 1`, MISC as in the 1988 FBC manual) splits
+the VRAM in two, buffer 1 in its upper half; the engine reads from BREAD's
+buffer and writes each enabled buffer in its own pass, keeping that buffer's
+protected planes (errata #14). `bdisp_o` tells the scan-out which half to
+show; `GXEngine(dbuf=True)` passes it on. PICK is exact (errata #13): DRAW and
+BLIT are walked without memory accesses and stop at the first row inside the
+clip window, so ACC_PICK is now set by the engine. HRMONO and LINEAR stay
+exceptions (errata #15). Found on the way: the M6 poly tests had built their
+NONOVERLAP ROP as mode 3 (OVERLAP), and a BLIT from x = 0 on row 0 read the
+word before VRAM offset 0, harmless with one buffer (it wraps to the end and
+feeds no pixel) but not with two. `test-all` adds three DBUF configurations,
+16 × 69 tests; `make ooc OOC_EXTRA="DBUF=1'b1"`: XC7A35T, 128 bits, no sys
+regs, 114.5 MHz, 10,157 LUTs (+290); XC7A100T, 64 bits, 4 MiB, 113.8 MHz,
+9,472 LUTs (+100).
+
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.
 

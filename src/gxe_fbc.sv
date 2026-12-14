@@ -40,6 +40,7 @@ module gxe_fbc #(
     parameter bit HAS_TEC  = 1'b1,   // TEC registers stored (context switches)
     parameter bit HAS_POLY = 1'b1,   // the engine draws any quad; else only
                                      // axis-aligned ones, the rest DRAW_SOFTWARE
+    parameter bit DBUF     = 1'b0,   // two buffers (BWRITE1, BREAD, BDISP)
     parameter int RTY_CLKS = 0       // answer RTY after this many clocks of
                                      // waiting; 0: wait as long as it takes
 ) (
@@ -68,10 +69,12 @@ module gxe_fbc #(
     output gxe_pkg::attr_t             attr_o,
     input  logic                       attr_pop_i,
     input  logic                       eng_busy_i,
+    input  logic                       eng_pick_i,  // a DRAW or BLIT hit, in PICK mode
     input  logic                       fontr_valid_i,
     input  logic [31:0]                fontr_data_i,
 
-    output logic                       busy_o
+    output logic                       busy_o,
+    output logic                       bdisp_o      // buffer 1 is displayed
 );
 
   localparam int SETTLE = 3;
@@ -261,6 +264,7 @@ module gxe_fbc #(
   // follows its ACK): it counts as busy.
   wire  busy = !cq_empty || cq_push || eng_busy_i || fontr_wait_q;
   assign busy_o = busy;
+  assign bdisp_o = DBUF && m_bdisp_q == gxe_pkg::BUF_1;
 
   logic [31:0] status_now;
   always_comb begin
@@ -270,7 +274,8 @@ module gxe_fbc #(
     status_now[gxe_pkg::ST_UNSUPP_ATTR]  = rasterop_q[gxe_pkg::ROP_ATTR +: 2] == gxe_pkg::ATTR_UNSUPP;
     status_now[gxe_pkg::ST_HRMONO]       = m_data_q == gxe_pkg::DATA_HRMONO;
     status_now[gxe_pkg::ST_ACC_OVERFLOW] = acc_ovf_q;
-    status_now[gxe_pkg::ST_ACC_PICK]     = acc_pick_q;
+    // the engine's hit counts from the clock it is found (it is idle then)
+    status_now[gxe_pkg::ST_ACC_PICK]     = acc_pick_q || eng_pick_i;
     // The TEC's summary: FBC CLIPCHECK holds the vertices' clip codes, all
     // zero (inside) unless the TEC or a Z write put something there.
     status_now[gxe_pkg::ST_TEC_INTERSECT] = clipcheck_q != '0;
@@ -288,7 +293,9 @@ module gxe_fbc #(
   // ---- the attribute snapshot -------------------------------------------------
   always_comb begin
     attr_now.data_mode = m_data_q;
-    attr_now.bwrite0   = m_bw0_q != gxe_pkg::BWRITE_DIS;
+    attr_now.bwrite    = {DBUF && m_bw1_q == gxe_pkg::BWRITE_EN, m_bw0_q != gxe_pkg::BWRITE_DIS};
+    attr_now.bread     = DBUF && m_bread_q == gxe_pkg::BUF_1;
+    attr_now.pick      = m_draw_q == gxe_pkg::DRAW_PICK;
     attr_now.rasterop  = rasterop_q;
     attr_now.fcolor    = fcolor_q[7:0];
     attr_now.bcolor    = bcolor_q[7:0];
@@ -595,26 +602,19 @@ module gxe_fbc #(
             dat_q <= status_now;
           end else if (off == gxe_pkg::FBC_DRAWSTATUS) begin
             dat_q <= {draw_exc, status_now[30:0]};
-            if (!draw_exc) begin
-              if (m_draw_q == gxe_pkg::DRAW_PICK) begin
-                if (!draw_hid_q) acc_pick_q <= 1'b1;
-              end else if (!draw_hid_q) begin
-                cq_push <= 1'b1;
-                aq_push <= dirty_q;
-                cq_in <= issue_cmd;
-              end
+            // In PICK mode the engine walks the object and reports a hit.
+            if (!draw_exc && !draw_hid_q) begin
+              cq_push <= 1'b1;
+              aq_push <= dirty_q;
+              cq_in <= issue_cmd;
             end
           end else begin
             dat_q <= {blit_exc, status_now[30:0]};
             if (!blit_exc && !blit_skip_q) begin
-              if (m_draw_q == gxe_pkg::DRAW_PICK) begin
-                acc_pick_q <= 1'b1;
-              end else begin
-                cq_push <= 1'b1;
-                aq_push <= dirty_q;
-                cq_in <= issue_cmd;
-                cq_in.kind <= gxe_pkg::CMD_BLIT;
-              end
+              cq_push <= 1'b1;
+              aq_push <= dirty_q;
+              cq_in <= issue_cmd;
+              cq_in.kind <= gxe_pkg::CMD_BLIT;
             end
           end
         end
@@ -651,6 +651,8 @@ module gxe_fbc #(
         dat_q <= rd_val;
       end
     end
+
+    if (eng_pick_i) acc_pick_q <= 1'b1;
 
     if (rst_i) begin
       ack_q <= 1'b0;

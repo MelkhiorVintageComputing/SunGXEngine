@@ -38,6 +38,7 @@ make test                  # MEM_DW=64 VRAM_LOG2=20 CHUNK=32 HAS_SYS_REGS=1 HAS_
 make test T=blit FLAGS=-v  # a subset, with notes
 make test MEM_DW=128 VRAM_LOG2=22 HAS_SYS_REGS=0
 make test MEM_PORT=litedram  # the VRAM over a LiteDRAM native port (DDR3 model)
+make test DBUF=1 VRAM_LOG2=21  # two buffers, buffer 1 in the VRAM's upper half
 make test-all              # every configuration in TEST_ALL; build/test-*.log
 make wave T=<test>         # build/waves/<test>.vcd
 make lint                  # Verilator -Wall over 16 parameter sets: must stay silent

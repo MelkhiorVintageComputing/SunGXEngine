@@ -40,6 +40,9 @@ namespace rtb {
 #ifndef HAS_POLY
 #define HAS_POLY 1
 #endif
+#ifndef DBUF
+#define DBUF 0
+#endif
 #ifndef LITEDRAM
 #define LITEDRAM 0
 #endif
@@ -86,6 +89,8 @@ class Env {
 
   bool has_sys() const { return HAS_SYS_REGS != 0; }
   bool has_poly() const { return HAS_POLY != 0; }
+  bool dbuf() const { return DBUF != 0; }
+  int bdisp() const;   // the DUT's bdisp_o
   int rty_clks() const { return RTY_CLKS; }
   uint32_t vram_size() const { return 1u << cfg_.vram_log2; }
   // Byte address on the master bus of VRAM offset `off`.

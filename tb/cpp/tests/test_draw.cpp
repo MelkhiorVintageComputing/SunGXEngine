@@ -115,6 +115,7 @@ TEST(draw_pick) {
   GxDriver& d = env.drv();
   d.fbc_w(GX_FBC_MISC, 2u << 15);   // PICK
   d.fill_rect(10, 10, 20, 20, 0x55);
+  d.wait_idle();   // the engine finds the hit as it walks the object
   CHECK(d.fbc_r(GX_FBC_STATUS) & GX_FBC_STATUS_ACC_PICK_FIELD);
   CHECK_DRV(d.ok());
   CHECK_EQ(gx_compare(env), std::string());

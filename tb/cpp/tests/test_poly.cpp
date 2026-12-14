@@ -16,8 +16,9 @@ namespace rtb {
 
 namespace {
 
-constexpr uint32_t kOverlap = 0xA9800000u | (1u << 24);   // POLYG OVERLAP, fcolor
-constexpr uint32_t kNonOverlap = 0xA9800000u | (2u << 24);
+// PLANE, PIXEL, PATT ONES; ATTR SUPP; POLYG (25:24) 1 or 2
+constexpr uint32_t kOverlap = 0xA9800000u;      // POLYG OVERLAP
+constexpr uint32_t kNonOverlap = 0xAA800000u;   // POLYG NONOVERLAP
 
 struct P {
   int x, y;

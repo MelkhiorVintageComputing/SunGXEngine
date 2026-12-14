@@ -69,6 +69,7 @@ package gxe_pkg;
   localparam logic [1:0] DRAW_PICK    = 2'd2;
   localparam logic [1:0] BWRITE_EN    = 2'd1;
   localparam logic [1:0] BWRITE_DIS   = 2'd2;
+  localparam logic [1:0] BUF_1        = 2'd2;   // BREAD, BDISP: buffer 1
 
   // STATUS / DRAWSTATUS / BLITSTATUS (gx-spec 3.3)
   localparam int ST_EXCEPTION     = 31;   // ACC_CLEAR on writes
@@ -215,7 +216,10 @@ package gxe_pkg;
   // pushed with the first command after any of them changed.
   typedef struct packed {
     logic [1:0]   data_mode;  // MISC.DATA
-    logic         bwrite0;    // writes enabled (MISC.BWRITE0 != DISABLE)
+    logic [1:0]   bwrite;     // buffers written: [0] BWRITE0 != DISABLE,
+                              // [1] BWRITE1 = ENABLE (DBUF only)
+    logic         bread;      // reads from buffer 1 (BREAD = 1, DBUF only)
+    logic         pick;       // MISC.DRAW = PICK: find a hit, draw nothing
     logic [31:0]  rasterop;
     logic [7:0]   fcolor;
     logic [7:0]   bcolor;
@@ -234,7 +238,7 @@ package gxe_pkg;
   // Spelled out: Yosys cannot take $bits() of a type.  Verilator's WIDTH
   // check on the queues in gxe_fbc keeps them in step with the structs.
   localparam int CMD_W  = 2 + 1 + 64 + 64 + 32;                       // 163
-  localparam int ATTR_W = 2 + 1 + 32 + 3*8 + 32 + 2*4 + 256 + 4*16 + 2; // 421
+  localparam int ATTR_W = 2 + 2 + 1 + 1 + 32 + 3*8 + 32 + 2*4 + 256 + 4*16 + 2; // 424
 
   /* verilator lint_on UNUSEDPARAM */
 

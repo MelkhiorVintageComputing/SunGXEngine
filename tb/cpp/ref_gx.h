@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -31,12 +32,19 @@ class RefGx {
   // FHC.CONFIG, as the system slave (or the integrator) holds it
   uint32_t config = 0x60100800;
   bool has_poly = false;
+  // Double buffering (gx-spec 3.12, MISC 14:7 as in the 1988 manual): the
+  // VRAM is two buffers, buffer 1 in its upper half.  Reads come from BREAD's
+  // buffer; each buffer that BWRITE0/1 enables gets the result, its planes
+  // that the plane mask protects kept (the mask is the VRAM's write mask).
+  bool dbuf = false;
   void vblank() { vblank_occ_ = true; }
+  int bdisp() const { return dbuf && bdisp_ == 2; }   // the buffer to display
 
   std::vector<uint8_t>& vram() { return vram_; }
   const std::vector<uint8_t>& vram() const { return vram_; }
   int pitch() const;
-  int lines() const { return int(vram_.size()) / pitch(); }
+  size_t buf_size() const { return vram_.size() >> (dbuf ? 1 : 0); }
+  int lines() const { return int(buf_size()) / pitch(); }
 
   // How many commands were drawn (accepted, not hidden), for tests.
   int draws = 0, blits = 0, fonts = 0;
@@ -55,6 +63,9 @@ class RefGx {
   void pixel(int x, int y, uint8_t src);
   void draw();
   void blit();
+  size_t rd_base() const { return dbuf && bread_ == 2 ? buf_size() : 0; }
+  bool wr0() const { return bw0_ != 2; }
+  bool wr1() const { return dbuf && bw1_ == 1; }
   void font_write(uint32_t v);
   uint32_t font_read();
   void font_advance();

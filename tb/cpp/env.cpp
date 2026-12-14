@@ -127,6 +127,7 @@ void Env::tick(int cycles) { sim_->run_cycles(sysclk_, u64(cycles)); }
 
 bool Env::irq() const { return dut_->dut_irq_o != 0; }
 bool Env::busy() const { return dut_->dut_busy_o != 0; }
+int Env::bdisp() const { return dut_->dut_bdisp_o; }
 bool Env::vblank() const { return dut_->dut_vblank_o != 0; }
 
 }  // namespace rtb

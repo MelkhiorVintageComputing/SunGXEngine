@@ -24,6 +24,7 @@ module gxe_top #(
     parameter bit         HAS_SYS_REGS = 1'b1,
     parameter bit         HAS_TEC      = 1'b1,
     parameter bit         HAS_POLY     = 1'b1,
+    parameter bit         DBUF         = 1'b0,     // two buffers, each half the VRAM
     parameter int         RTY_CLKS     = 0,        // 0: wait; else RTY after that many clocks
     parameter logic [7:0] FBID         = 8'h60,
     parameter logic [3:0] FBC_REV      = 4'd1,
@@ -86,6 +87,7 @@ module gxe_top #(
 
     output logic                          irq_o,
     output logic                          busy_o,
+    output logic                          bdisp_o,     // display buffer 1 (DBUF)
     output logic                          vblank_o,
     output logic                          vsync_o,
 
@@ -148,14 +150,14 @@ module gxe_top #(
   assign vblank_o = vblank_w;
 
   // ---- FBC front end and engine -------------------------------------------------------
-  logic           cmd_valid, cmd_pop, attr_pop, eng_busy, fontr_valid;
+  logic           cmd_valid, cmd_pop, attr_pop, eng_busy, eng_pick, fontr_valid;
   gxe_pkg::cmd_t  cmd;
   gxe_pkg::attr_t attr;
   logic [31:0]    fontr_data;
 
   gxe_fbc #(
       .CQ_DEPTH(CQ_DEPTH), .AQ_DEPTH(AQ_DEPTH), .HAS_TEC(HAS_TEC), .HAS_POLY(HAS_POLY),
-      .RTY_CLKS(RTY_CLKS)
+      .DBUF(DBUF), .RTY_CLKS(RTY_CLKS)
   ) u_fbc (
       .clk_i(clk_i), .rst_i(rst_i),
       .wbs_cyc_i(wbs_fbc_cyc_i), .wbs_stb_i(wbs_fbc_stb_i), .wbs_we_i(wbs_fbc_we_i),
@@ -165,8 +167,9 @@ module gxe_top #(
       .config_i(config_w), .vblank_i(vblank_w),
       .cmd_valid_o(cmd_valid), .cmd_o(cmd), .cmd_pop_i(cmd_pop),
       .attr_o(attr), .attr_pop_i(attr_pop),
-      .eng_busy_i(eng_busy), .fontr_valid_i(fontr_valid), .fontr_data_i(fontr_data),
-      .busy_o(busy_o));
+      .eng_busy_i(eng_busy), .eng_pick_i(eng_pick),
+      .fontr_valid_i(fontr_valid), .fontr_data_i(fontr_data),
+      .busy_o(busy_o), .bdisp_o(bdisp_o));
 
   logic              m_cmd_valid, m_cmd_ready, m_cmd_we, m_rd_valid, m_rd_done, m_wr_done;
   logic [WW-1:0]     m_cmd_word;
@@ -175,12 +178,13 @@ module gxe_top #(
   logic [MEM_DW/8-1:0] m_wr_sel;
 
   gxe_engine #(
-      .MEM_DW(MEM_DW), .VRAM_LOG2(VRAM_LOG2), .CHUNK(CHUNK), .LEN_W(LEN_W), .HAS_POLY(HAS_POLY)
+      .MEM_DW(MEM_DW), .VRAM_LOG2(VRAM_LOG2), .CHUNK(CHUNK), .LEN_W(LEN_W), .HAS_POLY(HAS_POLY),
+      .DBUF(DBUF)
   ) u_engine (
       .clk_i(clk_i), .rst_i(rst_i),
       .cmd_valid_i(cmd_valid), .cmd_i(cmd), .cmd_pop_o(cmd_pop),
       .attr_i(attr), .attr_pop_o(attr_pop),
-      .busy_o(eng_busy), .fontr_valid_o(fontr_valid), .fontr_data_o(fontr_data),
+      .busy_o(eng_busy), .pick_o(eng_pick), .fontr_valid_o(fontr_valid), .fontr_data_o(fontr_data),
       .mem_cmd_valid_o(m_cmd_valid), .mem_cmd_ready_i(m_cmd_ready), .mem_cmd_we_o(m_cmd_we),
       .mem_cmd_word_o(m_cmd_word), .mem_cmd_len_o(m_cmd_len),
       .mem_rd_valid_i(m_rd_valid), .mem_rd_data_i(m_rd_data), .mem_rd_done_i(m_rd_done),

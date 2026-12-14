@@ -12,6 +12,13 @@ namespace {
 
 constexpr uint32_t kTiming = GX_FBC_STATUS_BUSY_FIELD | GX_FBC_STATUS_FULL_FIELD;
 
+// Status bits that depend on timing: BUSY and FULL, and, while the engine is
+// busy, ACC_PICK (the engine finds a DRAW or BLIT's hit when it walks the
+// object; the model knows at once).
+uint32_t timing(uint32_t dut) {
+  return kTiming | (dut & GX_FBC_STATUS_BUSY_FIELD ? GX_FBC_STATUS_ACC_PICK_FIELD : 0u);
+}
+
 bool is_status(uint32_t off) {
   return off == GX_FBC_STATUS || off == GX_FBC_DRAWSTATUS || off == GX_FBC_BLITSTATUS;
 }
@@ -37,7 +44,7 @@ uint32_t GxDriver::fbc_r(uint32_t off) {
   }
   if (mirror_) {
     uint32_t e = mirror_->read(off);
-    uint32_t mask = is_status(off) ? ~kTiming : ~0u;
+    uint32_t mask = is_status(off) ? ~timing(v) : ~0u;
     // A refusal for FULL alone is retried by the caller; the model is never
     // full, and has issued the command already.
     bool full_refusal = (off == GX_FBC_DRAWSTATUS || off == GX_FBC_BLITSTATUS) &&
@@ -91,7 +98,7 @@ uint32_t GxDriver::issue_draw() {
   }
   if (m) {
     uint32_t e = m->read(GX_FBC_DRAWSTATUS);
-    if ((v & ~kTiming) != (e & ~kTiming)) {
+    if ((v & ~timing(v)) != (e & ~timing(v))) {
       char s[120];
       snprintf(s, sizeof(s), "DRAWSTATUS: DUT 0x%08x, model 0x%08x", v, e);
       fail(s);
@@ -115,7 +122,7 @@ uint32_t GxDriver::issue_blit() {
   }
   if (m) {
     uint32_t e = m->read(GX_FBC_BLITSTATUS);
-    if ((v & ~kTiming) != (e & ~kTiming)) {
+    if ((v & ~timing(v)) != (e & ~timing(v))) {
       char s[120];
       snprintf(s, sizeof(s), "BLITSTATUS: DUT 0x%08x, model 0x%08x", v, e);
       fail(s);

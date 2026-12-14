@@ -19,6 +19,7 @@ in §5, where the spec leaves room or the engine differs on purpose.
 | `HAS_SYS_REGS` | 1 | 0, 1 | include DAC, FHC and THC behind `wbs_sys` |
 | `HAS_TEC` | 1 | 0, 1 | store the TEC registers (context switches read them back) |
 | `HAS_POLY` | 1 | 0 | 1: the rasteriser draws any quad (points, lines, triangles, quads, OVERLAP and NONOVERLAP). 0: only rectangles; other quads report DRAW_SOFTWARE (errata #7), which saves the four edge walkers |
+| `DBUF` | 0 | 0, 1 | double buffering (§5.11): the VRAM is two buffers, buffer 1 in its upper half, each with `2^(VRAM_LOG2-1)` bytes (so `VRAM_LOG2` ≥ 21 for 1152×900). 0: one buffer, the whole VRAM |
 | `RTY_CLKS` | 0 | 0, or ≥ 2 | FBC slave: 0 waits as long as needed; otherwise an access that has waited this many clocks ends with RTY, without effect (§3) |
 | `FBID`, `FBC_REV`, `THC_REV` | `0x60`, 1, 1 | | identity seen by software (FHC.CONFIG, HCMISC.REV). 1/1 matches QEMU's cg6 |
 | `BT467` | 0 | 0, 1 | DAC answers Bt467 ID reads |
@@ -38,6 +39,7 @@ All synchronous to `clk_i`. `rst_i` is synchronous and active high.
 | `ext_config_i`, `ext_vblank_i` | | used only with `HAS_SYS_REGS = 0`: FHC.CONFIG as the integrator's FHC holds it (RES picks the pitch), and a one-clock pulse per vertical blank (sets MISC.VBLANK_OCCURRED) |
 | `irq_o` | | HCMISC.INT & HCMISC.INTEN; level, cleared by writing INT = 1 |
 | `busy_o` | | something is queued or being drawn, from the clock after the access that queued it. Hold direct host accesses to VRAM while it is high (below) |
+| `bdisp_o` | | MISC.BDISP selects buffer 1 (`DBUF = 1`; 0 otherwise): the scan-out shows the VRAM's upper half |
 | `vblank_o`, `vsync_o` | | one-clock pulse at the start of vertical blank; vertical sync level |
 | `vid_*` | `we`, `sel[1:0]`, `idx[7:0]`, `data[31:0]` | video state events for a scan-out: `sel` 0 palette entry `idx` (`data` = `{8'h00, R, G, B}`), 1 overlay colour (`idx` 0-3, same format), 2 cursor plane A row, 3 cursor plane B row (`idx` 0-31, `data` = the row) |
 | `dac_ctrl_o` | `{test, command, blink mask, read mask}`: Bt458 control registers 7 to 4 | |
@@ -157,15 +159,33 @@ checked by `tb/cpp/ref_gx.cpp`, which is written from the spec.
 6. **Not implemented, reported as exceptions:** HRMONO data (STATUS.HRMONO)
    and the LINEAR raster (RASTEROP.RAST): DRAW_SOFTWARE and BLIT_SOFTWARE.
    FONT writes in those modes are dropped (X0/X1/Y0 still advance).
-7. **ACC_OVERFLOW** is never set by the engine; it is only stored.
+7. **ACC_OVERFLOW** is never set by the engine; it is only stored (what
+   overflows is in the missing chapter 4 of the FBC manual).
    FCOLOR, BCOLOR, PLANEMASK and PATTALIGN keep and read back all 32 bits
    written; only their defined fields draw (errata #11).
 8. **Z ports** of the indexed vertex interface clear the CLIPCHECK Z bits of
    the vertices they load, and store nothing.
 9. **FONT read** outside COLOR8 returns 0 and does not auto-increment.
 10. **HCMISC.VSYNC_ / SYNC_** read low during vertical sync, as the real pins.
-11. **BWRITE1, BREAD, BDISP** are stored and read back; with a single buffer they
-    have no effect (double buffering is M10).
+11. **Double buffering** (`DBUF = 1`; MISC bits 14:7 as in the 1988 FBC
+    manual and pixrect's `cg6fbc.h`). On the GX the two buffers are VRAM
+    banks at the same addresses, with their own write enables; here buffer 1
+    is the VRAM's upper half. Every read the engine makes (BLIT source,
+    destination, FONT read) is from BREAD's buffer (0 if BREAD is 0); each
+    buffer BWRITE0/BWRITE1 enable (BWRITE0 unless DISABLE, BWRITE1 if ENABLE)
+    gets the result, and the plane mask, which is the VRAM's write mask on the
+    GX, protects each buffer's own planes. Writing both buffers costs two
+    write passes, and a partial plane mask on a buffer other than BREAD's a
+    read of that buffer too. `bdisp_o` tells the scan-out which buffer to
+    show; host accesses to VRAM see both buffers, one after the other. With
+    `DBUF = 0` BWRITE1, BREAD and BDISP are stored and read back, and change
+    nothing. The single-chip GX's MISC layout (sundiag's `dbuf.c`) is M12.
+12. **PICK** (MISC.DRAW = PICK): a DRAW or BLIT sets ACC_PICK if any pixel it
+    would draw, after clipping to the clip window and the screen, lies in the
+    clip window; a FONT write if its span X0..X1 at Y0 meets the clip window.
+    Nothing is written; the plane mask and BWRITE do not matter. DRAW and BLIT
+    hits are found by the engine as it walks the object, so ACC_PICK is
+    complete once STATUS.BUSY is 0, as for anything else the engine does.
 
 ## Direct VRAM access
 

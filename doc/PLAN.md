@@ -354,8 +354,10 @@ modes match the reference model in every `test-all` configuration (six
 objects through every indexed port). With `HAS_POLY = 1`, now the default, the
 co-simulation reads match QEMU's FBC everywhere (errata #7 needs
 `HAS_POLY = 0`). The classifier's rectangle rule was tightened (errata #7).
-There is no test window (errata #9). Still open for M6's exit: pixrect's
-scan-line fill is not available to compare against (errata #10).
+There is no test window (errata #9). Against pixrect's scan-line fill
+(SunOS 4.1.4's `pr_polygon2.c`), sundiag's hourglass is identical and so is
+every shape with only 45-degree, vertical and horizontal edges; other slopes
+differ by a pixel at row ends, as they may on the card (errata #10).
 
 M7, first part: `cosim/setup-sunos.sh` installs SunOS 4.1.1 with
 qemu-sun3's unattended installer, under `work/`. The `sunos` (console) and
@@ -371,8 +373,9 @@ demos in `/usr/demo/sunview1` animate without end, so they cannot end in a
 screen to compare. `qemu-trace.py` now sends mouse moves and clicks, and
 `sunview-mouse` drags the shelltool by its frame and holds the root menu
 open, and `openwin-mouse` drags the File Manager by its title bar and holds
-olwm's workspace menu open: both identical to QEMU. M7 is done but for the
-pixrect comparison (errata #10), which needs pixrect's source.
+olwm's workspace menu open: both identical to QEMU. M7 is done: sundiag's `cg6test`
+(`cg6test` workload) passes with the RTL as the card, screen and VRAM identical
+to QEMU's.
 
 M8 (first part), throughput and timing. A chunk's write is issued with the
 computation of its first word (the master reads WBUF a beat at a time, one

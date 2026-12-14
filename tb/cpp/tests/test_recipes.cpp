@@ -136,6 +136,67 @@ TEST(recipe_fill_pixrect) {
   CHECK_EQ(gx_compare(env), std::string());
 }
 
+// sundiag's cg6 polygon test (cg6_polygons.c): a grid of hourglasses
+// (0,0) (100,0) (0,100) (100,100), drawn by cg6_polygon_2's register sequence
+// (RASTEROFF = the offset, IPOINT then IQUAD x3, NONOVERLAP), must equal
+// pixrect's software fill (pr_polygon2.c) bit for bit.  For this quad that is,
+// on rows 0..99, the pixels from min(y, 100 - y) to max(y, 100 - y) - 1
+// (checked against pr_polygon2.c compiled as it stands: errata 10).
+TEST(recipe_sundiag_hourglass) {
+  gx_setup(env, 55);
+  GxDriver& d = env.drv();
+  const int w = 1152, h = 900, pitch = env.ref().pitch();
+  d.fill_rect(0, 0, w, h, 0x00);
+  int sw = 0, n = 0;
+  for (int dy = 10, down = 0; down < h / 125; down++, dy += 125)
+    for (int dx = 10, across = 0; across < w / 125; across++, dx += 125, n++) {
+      d.fbc_w(GX_FBC_RASTEROFFX, uint32_t(dx));
+      d.fbc_w(GX_FBC_RASTEROFFY, uint32_t(dy));
+      d.fbc_w(GX_FBC_FCOLOR, uint32_t(0x40 + n));
+      d.wait_idle();
+      d.fbc_w(GX_FBC_STATUS, 0);
+      d.fbc_w(GX_FBC_RASTEROP, 0x0A80CC00u);   // PATT ONES, NONOVERLAP, PIX_SRC
+      d.fbc_w(GX_FBC_PLANEMASK, 0xff);
+      d.fbc_w(GX_FBC_CLIPCHECK, 0);
+      d.fbc_w(GX_FBC_CLIPMINX, 0);
+      d.fbc_w(GX_FBC_CLIPMINY, 0);
+      d.fbc_w(GX_FBC_CLIPMAXX, uint32_t(w - 1));
+      d.fbc_w(GX_FBC_CLIPMAXY, uint32_t(h - 1));
+      d.fbc_w(GX_FBC_IPOINTABSY, 0);
+      d.fbc_w(GX_FBC_IPOINTABSX, 0);
+      d.fbc_w(GX_FBC_IQUADABSY, 0);
+      d.fbc_w(GX_FBC_IQUADABSX, 100);
+      d.fbc_w(GX_FBC_IQUADABSY, 100);
+      d.fbc_w(GX_FBC_IQUADABSX, 0);
+      d.fbc_w(GX_FBC_IQUADABSY, 100);
+      d.fbc_w(GX_FBC_IQUADABSX, 100);
+      sw += d.issue_draw() >> 31;
+    }
+  CHECK_DRV(d.ok());
+  CHECK_EQ(gx_compare(env), std::string());
+  if (!env.has_poly()) {
+    CHECK_EQ(sw, n);
+    return;
+  }
+  CHECK_EQ(sw, 0);
+  // pixrect's result, independent of the model
+  Bytes want(size_t(pitch) * size_t(h), 0x00);
+  int set = 0;
+  for (int i = 0; i < n; i++) {
+    const int ox = 10 + 125 * (i % (w / 125)), oy = 10 + 125 * (i / (w / 125));
+    for (int y = 0; y < 100; y++)
+      for (int x = std::min(y, 100 - y); x < std::max(y, 100 - y); x++, set++)
+        want[size_t(oy + y) * size_t(pitch) + size_t(ox + x)] = uint8_t(0x40 + i);
+  }
+  CHECK_EQ(set, 63 * 5000);
+  const Bytes& img = env.fb().image();
+  int diff = 0;
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) diff += img[size_t(y) * size_t(pitch) + size_t(x)] != want[size_t(y) * size_t(pitch) + size_t(x)];
+  CHECK_EQ(diff, 0);
+  note(std::to_string(n) + " hourglasses, " + std::to_string(set) + " pixels");
+}
+
 // 10.4: opaque and transparent text, 32-bit and pixrect's 16-bit rows.
 TEST(recipe_text) {
   gx_setup(env, 55);

@@ -25,6 +25,7 @@ cosim/run-cosim.py sunos sunview
 | `sunos` | SunOS 4.1.1 boots, root logs in, `ls -l /` and `ls -l /usr/bin` scroll the console | 1,565,177 |
 | `sunview` | SunView with a console and a shelltool; the same listings in the shelltool | 815,766 |
 | `sunview-mouse` | SunView with the mouse: drag the shelltool down by its frame, hold the root menu open | 462,024 |
+| `cg6test` | sundiag's cg6 test from the console: each section compares the card with pixrect's memory model and stops at the first difference; ends with `cg6test status 0` | 3,229,998 |
 | `openwin` | OpenWindows 2.0: xnews, olwm, a cmdtool, the File Manager | 586,576 |
 | `openwin-mouse` | OpenWindows with the mouse: drag the File Manager by its title bar, hold olwm's workspace menu open | 590,907 |
 
@@ -102,11 +103,12 @@ MEM_DW = 64, HAS_POLY = 1 (`make -C cosim/rtl HAS_POLY=0` for the other):
 | sunos | identical | 22,960,146 | 222,470 | none |
 | sunview | identical | 21,511,943 | 270,907 | none |
 | sunview-mouse | identical | 14,704,040 | 270,907 | none |
+| cg6test | identical, status 0 | 37,716,607 | 270,907 | none |
 | openwin | identical but for the pointer | 14,536,026 | 222,470 | none |
 | openwin-mouse | identical | 15,418,959 | 222,470 | none |
 
 Clocks are the engine's at 0 wait states, after M8's throughput work (about
-a third fewer than before it). The five take 13 minutes together. The SunView run found errata #11 (undefined register bits read back). The
+a third fewer than before it). `cg6test` takes 6 minutes (both runs). The SunView run found errata #11 (undefined register bits read back). The
 OpenWindows run found errata #12: software writes VRAM right after FONT
 without waiting for BUSY, and `busy_o` had a one-clock hole after a FONT
 write's ACK.

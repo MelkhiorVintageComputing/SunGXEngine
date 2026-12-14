@@ -52,6 +52,11 @@ WORKLOADS = {
                               "!jump -1200 -1000\\n!move 150 82\\n"
                               "!down middle\\n!move 100 60\\n!up middle\\n"
                               "!move 300 -100\\n!down right\\n"],
+    # sundiag's cg6 test from the console: registers, rops, fb to fb, blits,
+    # lines, the hourglass, colour map, sine; each section compares the card
+    # with pixrect's memory model and stops on the first difference
+    "cg6test": SUNOS + ["--settle", "30", "--keys", LOGIN +
+                        "clear; /usr/diag/sundiag/cg6test v; echo cg6test status $status\\n"],
     # OpenWindows 2.0: xnews, olwm, a cmdtool and the File Manager
     "openwin": SUNOS + ["--keys", LOGIN + "setenv OPENWINHOME /usr/openwin\\n"
                         "@30 /usr/openwin/bin/openwin\\n"],

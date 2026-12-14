@@ -175,6 +175,33 @@ package gxe_pkg;
   localparam int THC_HI = 16;   // HSS, HSEDVS, HDS, VSS, VDS
   localparam int THC_LO = 0;    // HSE, CVLINE, HDE, VSE, VDE
 
+  // ---- single-chip GX: LSC (FHC REV 5-8), TGX (REV 11); gx-spec 12.1 ---------
+  // THC registers below 0x800; the Q_ timing registers count load clocks
+  localparam logic [11:0] THC_SENSE_BUS = 12'h080;
+  localparam logic [11:0] THC_Q_DELAY   = 12'h090;
+  localparam logic [11:0] THC_STRAP     = 12'h094;
+  localparam logic [11:0] THC_Q_HSS     = 12'h0a0;
+  localparam logic [11:0] THC_Q_HSE     = 12'h0a4;
+  localparam logic [11:0] THC_Q_HDS     = 12'h0a8;
+  localparam logic [11:0] THC_Q_HSEDVS  = 12'h0ac;
+  localparam logic [11:0] THC_Q_HDE     = 12'h0b0;
+  localparam logic [11:0] THC_Q_VSS     = 12'h0c0;
+  localparam logic [11:0] THC_Q_VSE     = 12'h0c4;
+  localparam logic [11:0] THC_Q_VDS     = 12'h0c8;
+  localparam logic [11:0] THC_Q_VDE     = 12'h0cc;
+  localparam int STRAP_DAC_MUX = 3;              // 1: 8 pixels a load clock, 0: 4
+  localparam logic [31:0] STRAP_RESET = 32'h000d_327e;   // as the TurboGX+ PROM writes it
+  localparam int HCMISC_SC_DB1 = 20;             // 21:20, "DB1 mode" (dbuf.c)
+  localparam int CFG_SC_WIDTH  = 10;             // 12:10: 000 1024 ... 001 1920, 101 2048
+  localparam int CFG_SC_DISP   = 9;              // buffer 1 displayed
+  // MISC (sundiag dbuf.c; 2-bit fields: 0 = unchanged, as the 1988 ones)
+  localparam int MISC_SC_FLIP    = 25;           // 1: flip at the next vertical blank
+  localparam int MISC_SC_PENDING = 24;           // reads 1 until it has happened
+  localparam int MISC_SC_DBWIN   = 22;           // 23:22, stored as written
+  localparam int MISC_SC_BREAD   = 12;           // 13:12
+  localparam int MISC_SC_BWRITE0 = 10;           // 11:10
+  localparam int MISC_SC_BWRITE1 = 8;            // 9:8
+
   // ---- DAC (system slave, +0x000000): Bt458 ports (gx-spec 7.1) ----------------
   localparam logic [3:0] DAC_ADDR    = 4'h0;
   localparam logic [3:0] DAC_PALETTE = 4'h4;
@@ -232,13 +259,13 @@ package gxe_pkg;
     logic [15:0]  clipminy;
     logic [15:0]  clipmaxx;
     logic [15:0]  clipmaxy;
-    logic [1:0]   res;        // FHC.CONFIG.RES: the pitch
+    logic [2:0]   res;        // the pitch: 0-3 as FHC.CONFIG.RES, 4 1920, 5 2048
   } attr_t;
 
   // Spelled out: Yosys cannot take $bits() of a type.  Verilator's WIDTH
   // check on the queues in gxe_fbc keeps them in step with the structs.
   localparam int CMD_W  = 2 + 1 + 64 + 64 + 32;                       // 163
-  localparam int ATTR_W = 2 + 2 + 1 + 1 + 32 + 3*8 + 32 + 2*4 + 256 + 4*16 + 2; // 424
+  localparam int ATTR_W = 2 + 2 + 1 + 1 + 32 + 3*8 + 32 + 2*4 + 256 + 4*16 + 3; // 425
 
   /* verilator lint_on UNUSEDPARAM */
 

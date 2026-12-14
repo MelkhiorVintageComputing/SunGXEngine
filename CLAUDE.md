@@ -40,6 +40,7 @@ make test MEM_DW=128 VRAM_LOG2=22 HAS_SYS_REGS=0
 make test MEM_PORT=litedram  # the VRAM over a LiteDRAM native port (DDR3 model)
 make test DBUF=1 VRAM_LOG2=21  # two buffers, buffer 1 in the VRAM's upper half
 make test HAS_TEC_XFORM=1   # the TEC transforms (tec_ tests; they skip without it)
+make test FBC_REV=11 VRAM_LOG2=22  # a single-chip GX (TurboGX+; 5-8 the LSC): STRAP, load-clock timing, dbuf.c's MISC
 make test-all              # every configuration in TEST_ALL; build/test-*.log
 make wave T=<test>         # build/waves/<test>.vcd
 make lint                  # Verilator -Wall over 16 parameter sets: must stay silent
@@ -55,6 +56,9 @@ cosim/setup-sunos.sh; cosim/run-cosim.py sunos sunview   # SunOS 4.1.1 and SunVi
 
 `trace_` tests replay QEMU's register traffic into the DUT and compare reads
 and the final VRAM with QEMU's. Without `work/traces` they log that and pass.
+The Sun-3 traces need a two-chip build with 1 MiB; the TurboGX ones
+`FBC_REV=11` with 1 MiB (`tgx`) or 4 MiB (`tgxplus*`), and their VRAM is
+checked against the model only (errata #25).
 The traces carry Sun's PROM font and stay in `work/`, uncommitted.
 `work/sbusfpga` is a shallow clone of SBusFPGA, for reference (M1b).
 
@@ -62,7 +66,7 @@ The traces carry Sun's PROM font and stay in `work/`, uncommitted.
 
 - `src/gxe_pkg.sv`: offsets, fields, `cmd_t`/`attr_t`.
 - `src/gxe_fbc.sv`: FBC/TEC slave, classifier, command and attribute queues.
-- `src/gxe_sys.sv`: DAC, FHC, THC, timing.
+- `src/gxe_sys.sv`: DAC, FHC, THC, timing (and the single-chip THC, `FBC_REV` ≥ 5).
 - `src/gxe_engine.sv`: DRAW, BLIT and FONT, per bus word.
 - `src/gxe_edge.sv`: one quad edge walked a scan line at a time (`HAS_POLY`).
 - `src/gxe_tec.sv`, `src/gxe_tec_fpu.sv`: the TEC transform pipeline and its

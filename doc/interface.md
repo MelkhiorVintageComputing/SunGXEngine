@@ -22,9 +22,10 @@ in §5, where the spec leaves room or the engine differs on purpose.
 | `HAS_POLY` | 1 | 0 | 1: the rasteriser draws any quad (points, lines, triangles, quads, OVERLAP and NONOVERLAP). 0: only rectangles; other quads report DRAW_SOFTWARE (errata #7), which saves the four edge walkers |
 | `DBUF` | 0 | 0, 1 | double buffering (§5.11): the VRAM is two buffers, buffer 1 in its upper half, each with `2^(VRAM_LOG2-1)` bytes (so `VRAM_LOG2` ≥ 21 for 1152×900). 0: one buffer, the whole VRAM |
 | `RTY_CLKS` | 0 | 0, or ≥ 2 | FBC slave: 0 waits as long as needed; otherwise an access that has waited this many clocks ends with RTY, without effect (§3) |
-| `FBID`, `FBC_REV`, `THC_REV` | `0x60`, 1, 1 | | identity seen by software (FHC.CONFIG, HCMISC.REV). 1/1 matches QEMU's cg6 |
+| `FBID`, `FBC_REV`, `THC_REV` | `0x60`, 1, 1 | | identity seen by software (FHC.CONFIG, HCMISC.REV). 1/1 matches QEMU's cg6. `FBID` 3:0 is the monitor sense, as the single-chip boards report it (7 − the code) |
+| `FBC_REV` ≥ 5 | | 5-8, 11 | a single-chip GX (§7): 5-8 the LSC (SPARCstation IPX, LX, the later GX), 11 the TGX (TurboGX, TurboGX+) |
 | `BT467` | 0 | 0, 1 | DAC answers Bt467 ID reads |
-| `UNIT_CLKS` | 17 | ≥ 1 | clocks per THC timing unit: one unit is 4 pixels at 1152×900, 66 Hz (pixel clock 92.94 MHz, so 17 clocks at 100 MHz is close enough for vblank pacing) |
+| `UNIT_CLKS` | 17 | ≥ 1 | clocks per 16 pixels, the unit of the 1988 THC timing registers: at 1152×900, 66 Hz, the pixel clock is 92.94 MHz, so 17 clocks at 100 MHz is close enough for vblank pacing. A single-chip load clock (8 or 4 pixels) lasts half or a quarter of it, at least one clock |
 
 ### 1.2 Ports
 
@@ -40,11 +41,13 @@ All synchronous to `clk_i`. `rst_i` is synchronous and active high.
 | `ext_config_i`, `ext_vblank_i` | | used only with `HAS_SYS_REGS = 0`: FHC.CONFIG as the integrator's FHC holds it (RES picks the pitch), and a one-clock pulse per vertical blank (sets MISC.VBLANK_OCCURRED) |
 | `irq_o` | | HCMISC.INT & HCMISC.INTEN; level, cleared by writing INT = 1 |
 | `busy_o` | | something is queued or being drawn, from the clock after the access that queued it. Hold direct host accesses to VRAM while it is high (below) |
-| `bdisp_o` | | MISC.BDISP selects buffer 1 (`DBUF = 1`; 0 otherwise): the scan-out shows the VRAM's upper half |
+| `bdisp_o` | | MISC.BDISP selects buffer 1 (on a single-chip GX, FHC.CONFIG bit 9) and `DBUF = 1` (0 otherwise): the scan-out shows the VRAM's upper half |
+| `flip_o` | | single-chip GX: one-clock pulse at the vertical blank after software asked for a flip (MISC bit 25). The engine's FHC toggles CONFIG bit 9 then; with `HAS_SYS_REGS = 0`, the integrator's must |
 | `vblank_o`, `vsync_o` | | one-clock pulse at the start of vertical blank; vertical sync level |
 | `vid_*` | `we`, `sel[1:0]`, `idx[7:0]`, `data[31:0]` | video state events for a scan-out: `sel` 0 palette entry `idx` (`data` = `{8'h00, R, G, B}`), 1 overlay colour (`idx` 0-3, same format), 2 cursor plane A row, 3 cursor plane B row (`idx` 0-31, `data` = the row) |
 | `dac_ctrl_o` | `{test, command, blink mask, read mask}`: Bt458 control registers 7 to 4 | |
 | `cursor_xy_o`, `hcmisc_o`, `timing_o` | THC cursor position, HCMISC, and `{HCREFRESH, HCVD, HCVS, HCHD, HCHSDVS, HCHS}` at 32 bits each (HCHS in bits 31:0) | |
+| `qtiming_o` | single-chip GX: `{STRAP, Q_VDE, Q_VDS, Q_VSE, Q_VSS, Q_HDE, Q_HSEDVS, Q_HDS, Q_HSE, Q_HSS}` at 32 bits each (Q_HSS in bits 31:0); 0 on a two-chip GX | the timing a scan-out of a single-chip GX follows (§7) |
 
 With `HAS_SYS_REGS = 0`, `wbs_sys` acknowledges everything, reads return 0,
 and the video outputs are held at 0.
@@ -182,7 +185,7 @@ checked by `tb/cpp/ref_gx.cpp`, which is written from the spec.
     read of that buffer too. `bdisp_o` tells the scan-out which buffer to
     show; host accesses to VRAM see both buffers, one after the other. With
     `DBUF = 0` BWRITE1, BREAD and BDISP are stored and read back, and change
-    nothing. The single-chip GX's MISC layout (sundiag's `dbuf.c`) is M12.
+    nothing. A single-chip GX has sundiag's layout instead (§7).
 12. **PICK** (MISC.DRAW = PICK): a DRAW or BLIT sets ACC_PICK if any pixel it
     would draw, after clipping to the clip window and the screen, lies in the
     clip window; a FONT write if its span X0..X1 at Y0 meets the clip window.
@@ -302,3 +305,66 @@ Measured on the bench (`perf_tec_points`, host accesses included): about
 CLIPCHECK.EXCEPTION also shows in FBC STATUS as TEC_EXCEPTION, which makes
 DRAWSTATUS an exception (software draws the object).
 
+## 7. Single-chip GX (`FBC_REV` ≥ 5)
+
+gx-spec 12.1 is the source, with the TurboGX and TurboGX+ PROMs (their traces
+on QEMU's SPARCstation 5 play back: `trace_tgx`, `trace_tgxplus`,
+`trace_tgxplus_test`) and sundiag's `dbuf.c`. Everything else is as on the
+two-chip GX. Choices are in `doc/errata.md` #22-#25.
+
+### 7.1 THC
+
+| Offset | Register | Reset | Behaviour |
+|---|---|---|---|
+| `0x080` | Sense Bus Register | 0 | stored, 32 bits |
+| `0x090` | delay value | 0 | stored, 32 bits |
+| `0x094` | STRAP | `0x000D327E` | stored, 32 bits; DAC_MUX (bit 3) sets the load clock: 8 pixels (1) or 4 (0) |
+| `0x0A0`-`0x0B0` | Q_HSS, Q_HSE, Q_HDS, Q_HSEDVS, Q_HDE | 4, 0x14, 0x2E, 0xB3, 0xBE | stored, 32 bits; in load clocks |
+| `0x0C0`-`0x0CC` | Q_VSS, Q_VSE, Q_VDS, Q_VDE | 1, 5, 0x24, 0x3A8 | stored, 32 bits; in lines |
+
+The reset values are the TurboGX+ PROM's 1152×900 (8 pixels a load clock).
+Other offsets below `0x800` read 0. The timing generator counts these
+registers as it counts the 1988 ones, which they replace: a line is Q_HDE + 1
+load clocks, a frame Q_VDE + 1 lines, vertical sync is on lines Q_VSS + 1 to
+Q_VSE, and the vertical blank (`vblank_o`, MISC.VBLANK_OCCURRED, the
+interrupt) starts at the end of line Q_VDE. Q_HDE and Q_VDE count 11 bits. The
+1988 registers are still stored and read back, and drive nothing. HCMISC
+21:20 ("DB1 mode") is stored.
+
+### 7.2 FHC.CONFIG
+
+| Bits | | |
+|---|---|---|
+| 27:24 | monitor sense, 7 − the code | from `FBID` 3:0, read only |
+| 12:10 | width | 000 1024, 010 1152, 100 1280, 110 1600, 001 1920, 101 2048; with bit 10 set, bit 12 alone picks (011 is 1920, 111 2048) |
+| 9 | displayed buffer | `bdisp_o` with `DBUF = 1`; toggled by a flip |
+
+The rest is as on the two-chip GX (bits 19:9 written; RESET stored; TEST
+loads the window codes). There is no CPU field. The engine draws at the six
+widths; at 2048 a 1 MiB buffer holds 512 lines.
+
+### 7.3 MISC
+
+The 1988 buffer fields (14:7) are replaced by sundiag's `dbuf.c` layout. The
+2-bit fields keep the rule that 0 leaves them unchanged, and the buffers mean
+what they mean with `DBUF = 1` (§5.11).
+
+| Bits | Field | |
+|---|---|---|
+| 25 | flip | write 1: flip at the next vertical blank; reads 0 |
+| 24 | flip pending | 1 from the write until that vertical blank, which toggles CONFIG bit 9 (`flip_o`) |
+| 23:22 | double-buffered window | stored as written, also 0; drives nothing |
+| 13:12 | read buffer | 01 buffer 0, 10 buffer 1 |
+| 11:10 | buffer 0 write | 01 enable, 10 disable |
+| 9:8 | buffer 1 write | 01 enable, 10 disable |
+
+Bits 14 and 7 read 0. The PROMs write `0x00229540`: read buffer 0, write
+both.
+
+### 7.4 Not modelled
+
+The ALT block (the TurboGX's ICS1562 pixel-clock synthesiser, card
+`0x280000`) and the DHC (`0x240000`) are the board's: the integrator decodes
+them, or ignores them as the trace replay does. FBC rev 5's "no VRAM access
+while busy" (gx-spec 11) is a host rule the engine does not need: direct VRAM
+access is the integrator's, ordered by `busy_o` at every revision.

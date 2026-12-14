@@ -35,6 +35,8 @@ RefGx::RefGx(int vram_log2) : vram_(size_t(1) << vram_log2, 0) {
 void RefGx::reset() {
   blit_chk_ = 1; data_ = 1; draw_ = 1; bw0_ = 1; bw1_ = 0; bread_ = 0; bdisp_ = 0;
   vblank_occ_ = false;
+  flip_pend_ = false;
+  dbwin_ = 0;
   index_ = 0;
   clipcheck_ = 0;
   acc_ovf_ = acc_pick_ = false;
@@ -55,6 +57,9 @@ void RefGx::reset() {
 
 int RefGx::pitch() const {
   static const int p[4] = {1024, 1152, 1280, 1600};
+  // single-chip: 12:10 = 001 is 1920, 101 2048 (and, by our choice, 011 and
+  // 111 the same: bit 10 set, bit 12 picks)
+  if (single_chip && (config & 0x400u)) return config & 0x1000u ? 2048 : 1920;
   return p[field(config, GX_FHC_CONFIG_RES_SHIFT, 2)];
 }
 
@@ -374,10 +379,18 @@ void RefGx::write(uint32_t off, uint32_t v) {
       blit_chk_ = merge2(blit_chk_, field(v, 20, 2));
       data_ = merge2(data_, field(v, 17, 2));
       draw_ = merge2(draw_, field(v, 15, 2));
-      bw0_ = merge2(bw0_, field(v, 13, 2));
-      bw1_ = merge2(bw1_, field(v, 11, 2));
-      bread_ = merge2(bread_, field(v, 9, 2));
-      bdisp_ = merge2(bdisp_, field(v, 7, 2));
+      if (single_chip) {
+        bread_ = merge2(bread_, field(v, 12, 2));
+        bw0_ = merge2(bw0_, field(v, 10, 2));
+        bw1_ = merge2(bw1_, field(v, 8, 2));
+        dbwin_ = field(v, 22, 2);
+        if (v & (1u << 25)) flip_pend_ = true;
+      } else {
+        bw0_ = merge2(bw0_, field(v, 13, 2));
+        bw1_ = merge2(bw1_, field(v, 11, 2));
+        bread_ = merge2(bread_, field(v, 9, 2));
+        bdisp_ = merge2(bdisp_, field(v, 7, 2));
+      }
       if (v & GX_FBC_MISC_VBLANK_OCCURRED_FIELD) vblank_occ_ = false;
       if (v & GX_FBC_MISC_INDEX_MOD_FIELD) index_ = field(v, 4, 2);
       break;
@@ -440,6 +453,10 @@ uint32_t RefGx::read(uint32_t off) {
   switch (off) {
     case GX_FBC_CONFIG: return config;
     case GX_FBC_MISC:
+      if (single_chip)
+        return uint32_t(flip_pend_) << 24 | dbwin_ << 22 | blit_chk_ << 20 |
+               uint32_t(vblank_occ_) << 19 | data_ << 17 | draw_ << 15 | bread_ << 12 |
+               bw0_ << 10 | bw1_ << 8 | index_ << 4;
       return blit_chk_ << 20 | uint32_t(vblank_occ_) << 19 | data_ << 17 | draw_ << 15 |
              bw0_ << 13 | bw1_ << 11 | bread_ << 9 | bdisp_ << 7 | index_ << 4;
     case GX_FBC_CLIPCHECK: return clipcheck_;

@@ -19,4 +19,10 @@ void gx_setup(Env& env, uint64_t seed = 1, int width = 1152, int height = 900);
 // differences.
 std::string gx_compare(Env& env);
 
+// With the system blocks: a tiny screen (9 x 9 units, sync on lines 2 and 3),
+// so that vertical blanks come fast (UNIT_CLKS = 1 in the bench).  A
+// single-chip GX times from the load-clock registers, a two-chip one from the
+// 1988 ones.
+void tiny_screen(Env& env);
+
 }  // namespace rtb

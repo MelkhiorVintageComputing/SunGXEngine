@@ -21,6 +21,7 @@ module tb_top #(
     parameter bit HAS_POLY     = 1'b1,
     parameter bit DBUF         = 1'b0,
     parameter bit HAS_TEC_XFORM = 1'b0,
+    parameter logic [3:0] FBC_REV = 4'd1,   // >= 5: a single-chip GX (LSC, TGX)
     parameter int RTY_CLKS     = 0,
     parameter int UNIT_CLKS    = 1
 ) (
@@ -87,6 +88,7 @@ module tb_top #(
     output logic         dut_irq_o,
     output logic         dut_busy_o,
     output logic         dut_bdisp_o,
+    output logic         dut_flip_o,
     output logic         dut_vblank_o,
     output logic         dut_vsync_o,
     output logic         dut_vid_we_o,
@@ -97,8 +99,9 @@ module tb_top #(
     output logic [31:0]  dut_cursor_xy_o,
     output logic [31:0]  dut_hcmisc_o,
     output logic [191:0] dut_timing_o,
+    output logic [319:0] dut_qtiming_o,
 
-    output logic [161*32-1:0] layout_vals
+    output logic [174*32-1:0] layout_vals
 );
 
   localparam int LG = $clog2(MEM_DW / 8);
@@ -113,7 +116,7 @@ module tb_top #(
   gxe_top #(
       .MEM_DW(MEM_DW), .LITEDRAM(LITEDRAM), .VRAM_LOG2(VRAM_LOG2), .CHUNK(CHUNK),
       .HAS_SYS_REGS(HAS_SYS_REGS), .HAS_POLY(HAS_POLY), .DBUF(DBUF), .HAS_TEC_XFORM(HAS_TEC_XFORM),
-      .RTY_CLKS(RTY_CLKS),
+      .RTY_CLKS(RTY_CLKS), .FBC_REV(FBC_REV),
       .UNIT_CLKS(UNIT_CLKS)
   ) dut (
       .clk_i(clk), .rst_i(rst),
@@ -137,11 +140,11 @@ module tb_top #(
       .ldr_rdata_valid_i(dut_ldr_rdata_valid_i), .ldr_rdata_ready_o(dut_ldr_rdata_ready_o),
       .ldr_rdata_data_i(dut_ldr_rdata_data_i[MEM_DW-1:0]),
       .fb_base_i(dut_fb_base_i), .ext_config_i(dut_ext_config_i), .ext_vblank_i(dut_ext_vblank_i),
-      .irq_o(dut_irq_o), .busy_o(dut_busy_o), .bdisp_o(dut_bdisp_o),
+      .irq_o(dut_irq_o), .busy_o(dut_busy_o), .bdisp_o(dut_bdisp_o), .flip_o(dut_flip_o),
       .vblank_o(dut_vblank_o), .vsync_o(dut_vsync_o),
       .vid_we_o(dut_vid_we_o), .vid_sel_o(dut_vid_sel_o), .vid_idx_o(dut_vid_idx_o),
       .vid_data_o(dut_vid_data_o), .dac_ctrl_o(dut_dac_ctrl_o), .cursor_xy_o(dut_cursor_xy_o),
-      .hcmisc_o(dut_hcmisc_o), .timing_o(dut_timing_o));
+      .hcmisc_o(dut_hcmisc_o), .timing_o(dut_timing_o), .qtiming_o(dut_qtiming_o));
 
   assign dut_wbm_sel_o = 32'(wbm_sel);
   assign dut_wbm_adr_o = 32'(wbm_adr);
@@ -311,5 +314,18 @@ module tb_top #(
   assign layout_vals[5087:5056] = 32'(gxe_pkg::CARD_FBC);
   assign layout_vals[5119:5088] = 32'(gxe_pkg::CARD_TEC);
   assign layout_vals[5151:5120] = 32'(gxe_pkg::CARD_VRAM);
+  assign layout_vals[5183:5152] = 32'(gxe_pkg::THC_SENSE_BUS);
+  assign layout_vals[5215:5184] = 32'(gxe_pkg::THC_Q_DELAY);
+  assign layout_vals[5247:5216] = 32'(gxe_pkg::THC_STRAP);
+  assign layout_vals[5279:5248] = 32'(gxe_pkg::STRAP_DAC_MUX);
+  assign layout_vals[5311:5280] = 32'(gxe_pkg::THC_Q_HSS);
+  assign layout_vals[5343:5312] = 32'(gxe_pkg::THC_Q_HSE);
+  assign layout_vals[5375:5344] = 32'(gxe_pkg::THC_Q_HDS);
+  assign layout_vals[5407:5376] = 32'(gxe_pkg::THC_Q_HSEDVS);
+  assign layout_vals[5439:5408] = 32'(gxe_pkg::THC_Q_HDE);
+  assign layout_vals[5471:5440] = 32'(gxe_pkg::THC_Q_VSS);
+  assign layout_vals[5503:5472] = 32'(gxe_pkg::THC_Q_VSE);
+  assign layout_vals[5535:5504] = 32'(gxe_pkg::THC_Q_VDS);
+  assign layout_vals[5567:5536] = 32'(gxe_pkg::THC_Q_VDE);
 
 endmodule

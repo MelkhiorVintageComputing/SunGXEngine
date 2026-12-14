@@ -16,13 +16,19 @@
 // THC timing registers, because software polls vertical sync (PROM 3.0.1
 // waits for 15 of them with no timeout) and takes the vertical-blank
 // interrupt.
+//
+// FBC_REV >= 5 makes a single-chip GX (gx-spec 12.1): THC 0x080-0x0CC hold
+// the Sense Bus Register, the delay value, STRAP and the Q_ timing registers,
+// which count load clocks (8 pixels, or 4 with STRAP.DAC_MUX clear) and drive
+// the generator; the 1988 registers are still stored.  CONFIG bit 9 is the
+// displayed buffer, toggled by flip_i, and HCMISC 21:20 (DB1 mode) is stored.
 
 module gxe_sys #(
     parameter logic [7:0] FBID      = 8'h60,
     parameter logic [3:0] FBC_REV   = 4'd1,
     parameter logic [3:0] THC_REV   = 4'd1,
     parameter bit         BT467     = 1'b0,   // answer the Bt467 ID
-    parameter int         UNIT_CLKS = 17      // clk_i cycles per 16-pixel unit
+    parameter int         UNIT_CLKS = 17      // clk_i cycles per 16 pixels
 ) (
     input  logic          clk_i,
     input  logic          rst_i,
@@ -38,6 +44,7 @@ module gxe_sys #(
     output logic          wbs_err_o,
 
     output logic [31:0]   config_o,       // FHC.CONFIG
+    input  logic          flip_i,         // single-chip: toggle CONFIG's displayed buffer
     output logic          vblank_o,       // one clock at the start of vertical blank
     output logic          vsync_o,        // vertical sync, active high
     output logic          irq_o,          // vertical-blank interrupt (level)
@@ -50,8 +57,14 @@ module gxe_sys #(
     output logic [31:0]   dac_ctrl_o,     // {test, command, blink mask, read mask}
     output logic [31:0]   cursor_xy_o,
     output logic [31:0]   hcmisc_o,       // HCMISC as stored (VIDEO, SYNCEN, ...)
-    output logic [191:0]  timing_o        // HCREFRESH, HCVD, HCVS, HCHD, HCHSDVS, HCHS
+    output logic [191:0]  timing_o,       // HCREFRESH, HCVD, HCVS, HCHD, HCHSDVS, HCHS
+    // single-chip: STRAP, Q_VDE, Q_VDS, Q_VSE, Q_VSS, Q_HDE, Q_HSEDVS, Q_HDS,
+    // Q_HSE, Q_HSS (0 on a two-chip GX)
+    output logic [319:0]  qtiming_o
 );
+
+  localparam bit SC = FBC_REV >= 4'd5;
+  localparam logic [31:0] HCMISC_RW = SC ? gxe_pkg::HCMISC_RW | 32'h0030_0000 : gxe_pkg::HCMISC_RW;
 
   // ---- timing registers, reset to the 1152x900 values (gx-spec 6.1) ----------
   logic [31:0] tim_q [6];
@@ -60,22 +73,44 @@ module gxe_sys #(
   logic [31:0] cursor_xy_q;
   logic [31:0] config_q;
 
+  // ---- single-chip THC registers -------------------------------------------------
+  logic [31:0] sense_q, delay_q, strap_q;
+  logic [31:0] qh_q [5];         // Q_HSS, Q_HSE, Q_HDS, Q_HSEDVS, Q_HDE
+  logic [31:0] qv_q [4];         // Q_VSS, Q_VSE, Q_VDS, Q_VDE
+
   // ---- timing generator -------------------------------------------------------
   // Values are "the counter state at which the signal changes, minus 1": a line
-  // is HDE + 1 units of 16 pixels, a frame VDE + 1 lines, and lines VDS + 1 to
-  // VDE are displayed.  Vertical sync is on lines VSS + 1 to VSE.
+  // is HDE + 1 units, a frame VDE + 1 lines, and lines VDS + 1 to VDE are
+  // displayed.  Vertical sync is on lines VSS + 1 to VSE.  A unit is 16 pixels
+  // (the 1988 registers) or a load clock (single-chip: 8 or 4 pixels).
+  localparam int UC16 = UNIT_CLKS;
+  localparam int UC8  = (UNIT_CLKS + 1) / 2 > 1 ? (UNIT_CLKS + 1) / 2 : 1;
+  localparam int UC4  = (UNIT_CLKS + 2) / 4 > 1 ? (UNIT_CLKS + 2) / 4 : 1;
   localparam int UW = $clog2(UNIT_CLKS + 1);
   logic [UW-1:0] uclk_q;
-  logic [6:0]    unit_q;
+  logic [10:0]   unit_q;
   logic [10:0]   line_q;
   logic          vblank_q;
 
-  wire [6:0]  hde = tim_q[2][6:0];
-  wire [10:0] vde = tim_q[4][10:0];
-  wire [10:0] vss = tim_q[3][26:16];
-  wire [10:0] vse = tim_q[3][10:0];
+  logic [10:0] hde, vde, vss, vse;
+  logic [UW-1:0] ulast;
+  always_comb begin
+    if (SC) begin
+      hde   = qh_q[4][10:0];
+      vde   = qv_q[3][10:0];
+      vss   = qv_q[0][10:0];
+      vse   = qv_q[1][10:0];
+      ulast = strap_q[gxe_pkg::STRAP_DAC_MUX] ? UW'(UC8 - 1) : UW'(UC4 - 1);
+    end else begin
+      hde   = {4'h0, tim_q[2][6:0]};
+      vde   = tim_q[4][10:0];
+      vss   = tim_q[3][26:16];
+      vse   = tim_q[3][10:0];
+      ulast = UW'(UC16 - 1);
+    end
+  end
 
-  wire unit_end = uclk_q == UW'(UNIT_CLKS - 1);
+  wire unit_end = uclk_q >= ulast;
   wire line_end = unit_end && unit_q >= hde;
   wire frame_end = line_end && line_q >= vde;
 
@@ -87,7 +122,7 @@ module gxe_sys #(
       line_q <= '0;
     end else begin
       uclk_q <= unit_end ? '0 : uclk_q + UW'(1);
-      if (unit_end) unit_q <= line_end ? '0 : unit_q + 7'd1;
+      if (unit_end) unit_q <= line_end ? '0 : unit_q + 11'd1;
       if (line_end) line_q <= frame_end ? '0 : line_q + 11'd1;
       vblank_q <= frame_end;
     end
@@ -154,7 +189,7 @@ module gxe_sys #(
 
   logic [31:0] hcmisc_rd;
   always_comb begin
-    hcmisc_rd = hcmisc_q & gxe_pkg::HCMISC_RW;
+    hcmisc_rd = hcmisc_q & HCMISC_RW;
     hcmisc_rd[gxe_pkg::HCMISC_REV +: 4] = THC_REV;
     hcmisc_rd[gxe_pkg::HCMISC_VSYNC_]   = !vsync;
     hcmisc_rd[gxe_pkg::HCMISC_SYNC_]    = !vsync;
@@ -166,6 +201,9 @@ module gxe_sys #(
     ack_q    <= 1'b0;
     vid_we_o <= 1'b0;
     if (vblank_q) int_q <= 1'b1;
+    // a flip (MISC 25, at the vertical blank); a CONFIG write in the same
+    // clock overrides it
+    if (SC && flip_i) config_q[gxe_pkg::CFG_SC_DISP] <= !config_q[gxe_pkg::CFG_SC_DISP];
 
     if (req) begin
       ack_q <= 1'b1;
@@ -235,9 +273,35 @@ module gxe_sys #(
         end else if (treg == gxe_pkg::THC_HCMISC) begin
           dat_q <= hcmisc_rd;
           if (wbs_we_i && wbs_sel_i == 4'hf) begin
-            hcmisc_q <= wbs_dat_i & gxe_pkg::HCMISC_RW;
+            hcmisc_q <= wbs_dat_i & HCMISC_RW;
             if (wbs_dat_i[gxe_pkg::HCMISC_INT] && !vblank_q) int_q <= 1'b0;
           end
+        end else if (SC && treg[11:8] == 4'h0) begin
+          // ---------------------------------------- single-chip (gx-spec 12.1)
+          case (treg)
+            gxe_pkg::THC_SENSE_BUS: begin
+              dat_q <= sense_q;
+              if (wbs_we_i && wbs_sel_i == 4'hf) sense_q <= wbs_dat_i;
+            end
+            gxe_pkg::THC_Q_DELAY: begin
+              dat_q <= delay_q;
+              if (wbs_we_i && wbs_sel_i == 4'hf) delay_q <= wbs_dat_i;
+            end
+            gxe_pkg::THC_STRAP: begin
+              dat_q <= strap_q;
+              if (wbs_we_i && wbs_sel_i == 4'hf) strap_q <= wbs_dat_i;
+            end
+            gxe_pkg::THC_Q_HSS, gxe_pkg::THC_Q_HSE, gxe_pkg::THC_Q_HDS, gxe_pkg::THC_Q_HSEDVS,
+            gxe_pkg::THC_Q_HDE: begin
+              dat_q <= qh_q[treg[4:2]];
+              if (wbs_we_i && wbs_sel_i == 4'hf) qh_q[treg[4:2]] <= wbs_dat_i;
+            end
+            gxe_pkg::THC_Q_VSS, gxe_pkg::THC_Q_VSE, gxe_pkg::THC_Q_VDS, gxe_pkg::THC_Q_VDE: begin
+              dat_q <= qv_q[treg[3:2]];
+              if (wbs_we_i && wbs_sel_i == 4'hf) qv_q[treg[3:2]] <= wbs_dat_i;
+            end
+            default: ;
+          endcase
         end else if (treg == gxe_pkg::THC_CURSOR_XY) begin
           dat_q <= cursor_xy_q;
           if (wbs_we_i && wbs_sel_i == 4'hf) cursor_xy_q <= wbs_dat_i;
@@ -269,6 +333,18 @@ module gxe_sys #(
         ctrl_q[n] <= '0;
       end
       config_q <= {FBID, FBC_REV, 7'h00, 2'b01, 11'h000};   // RES = 1152
+      sense_q  <= '0;
+      delay_q  <= '0;
+      strap_q  <= gxe_pkg::STRAP_RESET;
+      qh_q[0]  <= 32'h04;          // the TurboGX+ PROM's 1152x900, 8 pixels a load clock
+      qh_q[1]  <= 32'h14;
+      qh_q[2]  <= 32'h2e;
+      qh_q[3]  <= 32'hb3;
+      qh_q[4]  <= 32'hbe;
+      qv_q[0]  <= 32'h001;
+      qv_q[1]  <= 32'h005;
+      qv_q[2]  <= 32'h024;
+      qv_q[3]  <= 32'h3a8;
       tim_q[0] <= 32'h0001_0009;   // HCHS
       tim_q[1] <= 32'h0057_0000;   // HCHSDVS
       tim_q[2] <= 32'h0015_005d;   // HCHD
@@ -291,5 +367,7 @@ module gxe_sys #(
   assign cursor_xy_o = cursor_xy_q;
   assign hcmisc_o    = hcmisc_q;
   assign timing_o    = {tim_q[5], tim_q[4], tim_q[3], tim_q[2], tim_q[1], tim_q[0]};
+  assign qtiming_o   = SC ? {strap_q, qv_q[3], qv_q[2], qv_q[1], qv_q[0],
+                             qh_q[4], qh_q[3], qh_q[2], qh_q[1], qh_q[0]} : '0;
 
 endmodule

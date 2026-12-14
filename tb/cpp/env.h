@@ -49,6 +49,9 @@ namespace rtb {
 #ifndef LITEDRAM
 #define LITEDRAM 0
 #endif
+#ifndef FBC_REV
+#define FBC_REV 1
+#endif
 #ifndef RTY_CLKS
 #define RTY_CLKS 0
 #endif
@@ -62,7 +65,7 @@ struct EnvConfig {
   int mem_wait_states = 0;
   bool litedram = LITEDRAM != 0;      // the build's VRAM port
   // HAS_SYS_REGS = 0: what the integrator's FHC would say.
-  uint32_t ext_config = 0x6010'0800;
+  uint32_t ext_config = 0x6000'0800u | uint32_t(FBC_REV) << 20;
 };
 
 class Env {
@@ -94,6 +97,8 @@ class Env {
   bool has_poly() const { return HAS_POLY != 0; }
   bool dbuf() const { return DBUF != 0; }
   bool tec_xform() const { return HAS_TEC_XFORM != 0; }
+  int fbc_rev() const { return FBC_REV; }               // FHC CONFIG.REV
+  bool single_chip() const { return FBC_REV >= 5; }     // LSC (5-8), TGX (11)
   int bdisp() const;   // the DUT's bdisp_o
   int rty_clks() const { return RTY_CLKS; }
   uint32_t vram_size() const { return 1u << cfg_.vram_log2; }
@@ -103,6 +108,8 @@ class Env {
   bool irq() const;
   bool busy() const;
   bool vblank() const;
+  bool vsync() const;
+  int flip() const;   // the DUT's flip_o (single-chip: toggle CONFIG's displayed buffer)
 
  private:
   void bind_models();

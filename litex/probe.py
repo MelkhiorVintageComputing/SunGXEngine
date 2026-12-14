@@ -53,8 +53,12 @@ class Probe(SoCMini):
             # a 256 MiB port, as a DDR3 x16 chip gives
             self.ldr_port = port = LiteDRAMNativePort("both", address_width=28 - log2_int(mem_dw // 8),
                                                       data_width=mem_dw)
+            # a TurboGX (TGX, FHC REV 11) with the TEC transforms; its FHC is
+            # this register, which a flip toggles
             self.submodules.gxe = GXEngine(platform, vram_log2=20, fb_base=0x0100000,
-                                           config=fhc_config(1152), ldr_port=port, tec_xform=True)
+                                           config=fhc_config(1152, rev=11), fbc_rev=11,
+                                           ldr_port=port, tec_xform=True)
+            self.sync += If(self.gxe.flip, self.gxe.config[9].eq(~self.gxe.config[9]))
             pins = platform.request("ldr")
             self.comb += [
                 pins.cmd_valid.eq(port.cmd.valid), pins.cmd_we.eq(port.cmd.we),

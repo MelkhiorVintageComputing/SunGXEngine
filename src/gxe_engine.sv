@@ -93,6 +93,8 @@ module gxe_engine #(
   localparam int LINES1 = (1 << HV) / 1152;
   localparam int LINES2 = (1 << HV) / 1280;
   localparam int LINES3 = (1 << HV) / 1600;
+  localparam int LINES4 = (1 << HV) / 1920;   // single-chip GX only
+  localparam int LINES5 = (1 << HV) / 2048;
 
   typedef enum logic [4:0] {
     S_IDLE, S_ATTR, S_SET1, S_SET2, S_SET3,
@@ -123,10 +125,12 @@ module gxe_engine #(
 
   always_comb begin
     case (a_q.res)
-      2'd0:    begin width_q = 16'sd1024; lines_q = 16'(LINES0); end
-      2'd1:    begin width_q = 16'sd1152; lines_q = 16'(LINES1); end
-      2'd2:    begin width_q = 16'sd1280; lines_q = 16'(LINES2); end
-      default: begin width_q = 16'sd1600; lines_q = 16'(LINES3); end
+      3'd0:    begin width_q = 16'sd1024; lines_q = 16'(LINES0); end
+      3'd1:    begin width_q = 16'sd1152; lines_q = 16'(LINES1); end
+      3'd2:    begin width_q = 16'sd1280; lines_q = 16'(LINES2); end
+      3'd3:    begin width_q = 16'sd1600; lines_q = 16'(LINES3); end
+      3'd4:    begin width_q = 16'sd1920; lines_q = 16'(LINES4); end
+      default: begin width_q = 16'sd2048; lines_q = 16'(LINES5); end
     endcase
   end
 
@@ -309,14 +313,16 @@ module gxe_engine #(
   logic          dbuf_zero_q;                  // FONT read off screen: answer 0
 
 
-  // y * pitch, for the four pitches (shift-add, VRAM-wrapped)
-  function automatic logic [VA-1:0] times_pitch(input logic [VA-1:0] v, input logic [1:0] res);
+  // y * pitch, for the six pitches (shift-add, VRAM-wrapped)
+  function automatic logic [VA-1:0] times_pitch(input logic [VA-1:0] v, input logic [2:0] res);
     logic [VA-1:0] t;
     t = v << 10;
     case (res)
-      2'd1:    t = t + (v << 7);
-      2'd2:    t = t + (v << 8);
-      2'd3:    t = t + (v << 9) + (v << 6);
+      3'd1:    t = t + (v << 7);
+      3'd2:    t = t + (v << 8);
+      3'd3:    t = t + (v << 9) + (v << 6);
+      3'd4:    t = t + (v << 9) + (v << 8) + (v << 7);
+      3'd5:    t = v << 11;
       default: t = t;
     endcase
     times_pitch = t;

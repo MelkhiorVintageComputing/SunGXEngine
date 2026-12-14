@@ -13,6 +13,7 @@ void gx_setup(Env& env, uint64_t seed, int width, int height) {
   ref.has_poly = env.has_poly();
   ref.dbuf = env.dbuf();
   ref.tec_xform = env.tec_xform();
+  ref.single_chip = env.single_chip();
   ref.config = env.has_sys() ? env.drv().fhc_r() : env.cfg().ext_config;
   Rng rng(seed);
   Bytes& img = env.fb().image();
@@ -50,6 +51,22 @@ std::string gx_compare(Env& env) {
   }
   if (env.fb().protocol_error()) out += "\n    " + env.fb().protocol_message();
   return out;
+}
+
+void tiny_screen(Env& env) {
+  if (!env.has_sys()) return;
+  GxDriver& d = env.drv();
+  if (env.single_chip()) {
+    d.thc_w(GX_THC_Q_HDE, 8);
+    d.thc_w(GX_THC_Q_VSS, 1);
+    d.thc_w(GX_THC_Q_VSE, 2);
+    d.thc_w(GX_THC_Q_VDS, 3);
+    d.thc_w(GX_THC_Q_VDE, 8);
+  } else {
+    d.thc_w(GX_THC_HCHD, 0x00010008);
+    d.thc_w(GX_THC_HCVS, 0x00010002);
+    d.thc_w(GX_THC_HCVD, 0x00030008);
+  }
 }
 
 }  // namespace rtb

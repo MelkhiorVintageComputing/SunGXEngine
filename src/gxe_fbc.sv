@@ -45,6 +45,8 @@ module gxe_fbc #(
     parameter bit HAS_POLY = 1'b1,   // the engine draws any quad; else only
                                      // axis-aligned ones, the rest DRAW_SOFTWARE
     parameter bit DBUF     = 1'b0,   // two buffers (BWRITE1, BREAD, BDISP)
+    parameter bit SC       = 1'b0,   // single-chip GX (FHC REV >= 5): dbuf.c's MISC
+                                     // buffer fields and flip, CONFIG 12:10 and 9
     parameter int RTY_CLKS = 0       // answer RTY after this many clocks of
                                      // waiting; 0: wait as long as it takes
 ) (
@@ -78,7 +80,8 @@ module gxe_fbc #(
     input  logic [31:0]                fontr_data_i,
 
     output logic                       busy_o,
-    output logic                       bdisp_o      // buffer 1 is displayed
+    output logic                       bdisp_o,     // buffer 1 is displayed
+    output logic                       flip_o       // SC: toggle CONFIG's displayed buffer
 );
 
   localparam int SETTLE = 3;
@@ -86,6 +89,8 @@ module gxe_fbc #(
   // ---- architectural registers ------------------------------------------------
   logic [1:0]  m_blit_q, m_data_q, m_draw_q, m_bw0_q, m_bw1_q, m_bread_q, m_bdisp_q;
   logic        m_vblank_q;
+  logic        flip_pend_q, flip_q;   // SC: MISC 24, and the flip itself
+  logic [1:0]  dbwin_q;               // SC: MISC 23:22
   logic [1:0]  index_q;
   logic [23:0] clipcheck_q;
   logic        acc_ovf_q, acc_pick_q;
@@ -101,7 +106,7 @@ module gxe_fbc #(
   logic [31:0] tec_cmd_q [4];
 
   logic        dirty_q;          // an attribute changed since the last snapshot
-  logic [1:0]  res_q;            // CONFIG.RES as last seen
+  logic [2:0]  res_q;            // the pitch as last seen (attr_t.res)
 
   // ---- queues -------------------------------------------------------------------
   localparam int CQ_CW = $clog2(CQ_DEPTH) + 1;
@@ -268,7 +273,15 @@ module gxe_fbc #(
   // follows its ACK): it counts as busy.
   wire  busy = !cq_empty || cq_push || eng_busy_i || fontr_wait_q;
   assign busy_o = busy;
-  assign bdisp_o = DBUF && m_bdisp_q == gxe_pkg::BUF_1;
+  assign bdisp_o = DBUF && (SC ? config_i[gxe_pkg::CFG_SC_DISP] : m_bdisp_q == gxe_pkg::BUF_1);
+  assign flip_o  = flip_q;
+
+  // The pitch: CONFIG.RES, or on a single-chip GX the width field 12:10, where
+  // bit 10 set means 1920 (001) or 2048 (101); 011 and 111 are not known, and
+  // are taken as 1920 and 2048.
+  wire [2:0] res_now = SC && config_i[gxe_pkg::CFG_SC_WIDTH]
+                     ? (config_i[gxe_pkg::CFG_SC_WIDTH + 2] ? 3'd5 : 3'd4)
+                     : {1'b0, config_i[gxe_pkg::CFG_RES +: 2]};
 
   logic [31:0] status_now;
   always_comb begin
@@ -314,7 +327,7 @@ module gxe_fbc #(
     attr_now.clipminy  = sat16(clipminy_q);
     attr_now.clipmaxx  = sat16(clipmaxx_q);
     attr_now.clipmaxy  = sat16(clipmaxy_q);
-    attr_now.res       = config_i[gxe_pkg::CFG_RES +: 2];
+    attr_now.res       = res_now;
   end
 
   // ---- TEC data registers -----------------------------------------------------
@@ -442,10 +455,18 @@ module gxe_fbc #(
           rd_val[gxe_pkg::MISC_VBLANK]           = m_vblank_q;
           rd_val[gxe_pkg::MISC_DATA +: 2]        = m_data_q;
           rd_val[gxe_pkg::MISC_DRAW +: 2]        = m_draw_q;
-          rd_val[gxe_pkg::MISC_BWRITE0 +: 2]     = m_bw0_q;
-          rd_val[gxe_pkg::MISC_BWRITE1 +: 2]     = m_bw1_q;
-          rd_val[gxe_pkg::MISC_BREAD +: 2]       = m_bread_q;
-          rd_val[gxe_pkg::MISC_BDISP +: 2]       = m_bdisp_q;
+          if (SC) begin
+            rd_val[gxe_pkg::MISC_SC_PENDING]       = flip_pend_q;
+            rd_val[gxe_pkg::MISC_SC_DBWIN +: 2]    = dbwin_q;
+            rd_val[gxe_pkg::MISC_SC_BREAD +: 2]    = m_bread_q;
+            rd_val[gxe_pkg::MISC_SC_BWRITE0 +: 2]  = m_bw0_q;
+            rd_val[gxe_pkg::MISC_SC_BWRITE1 +: 2]  = m_bw1_q;
+          end else begin
+            rd_val[gxe_pkg::MISC_BWRITE0 +: 2]     = m_bw0_q;
+            rd_val[gxe_pkg::MISC_BWRITE1 +: 2]     = m_bw1_q;
+            rd_val[gxe_pkg::MISC_BREAD +: 2]       = m_bread_q;
+            rd_val[gxe_pkg::MISC_BDISP +: 2]       = m_bdisp_q;
+          end
           rd_val[gxe_pkg::MISC_INDEX +: 2]       = index_q;
         end
         gxe_pkg::FBC_CLIPCHECK:  rd_val = {8'h00, clipcheck_q};
@@ -494,10 +515,14 @@ module gxe_fbc #(
     aq_push  <= 1'b0;
     if (settle_q != '0) settle_q <= settle_q - 2'd1;
     if (vblank_i) m_vblank_q <= 1'b1;
+    // SC: a pending flip happens at the vertical blank (a request written in
+    // the same clock waits for the next one)
+    flip_q <= SC && vblank_i && flip_pend_q;
+    if (vblank_i) flip_pend_q <= 1'b0;
     // A push took the snapshot with it.  Later changes mark it dirty again.
     if (cq_push && dirty_q) dirty_q <= 1'b0;
-    if (config_i[gxe_pkg::CFG_RES +: 2] != res_q) begin
-      res_q   <= config_i[gxe_pkg::CFG_RES +: 2];
+    if (res_now != res_q) begin
+      res_q   <= res_now;
       dirty_q <= 1'b1;
     end
 
@@ -578,10 +603,18 @@ module gxe_fbc #(
               m_blit_q  <= merge2(m_blit_q,  v[gxe_pkg::MISC_BLIT_SRC_CHK +: 2]);
               m_data_q  <= merge2(m_data_q,  v[gxe_pkg::MISC_DATA +: 2]);
               m_draw_q  <= merge2(m_draw_q,  v[gxe_pkg::MISC_DRAW +: 2]);
-              m_bw0_q   <= merge2(m_bw0_q,   v[gxe_pkg::MISC_BWRITE0 +: 2]);
-              m_bw1_q   <= merge2(m_bw1_q,   v[gxe_pkg::MISC_BWRITE1 +: 2]);
-              m_bread_q <= merge2(m_bread_q, v[gxe_pkg::MISC_BREAD +: 2]);
-              m_bdisp_q <= merge2(m_bdisp_q, v[gxe_pkg::MISC_BDISP +: 2]);
+              if (SC) begin
+                m_bw0_q   <= merge2(m_bw0_q,   v[gxe_pkg::MISC_SC_BWRITE0 +: 2]);
+                m_bw1_q   <= merge2(m_bw1_q,   v[gxe_pkg::MISC_SC_BWRITE1 +: 2]);
+                m_bread_q <= merge2(m_bread_q, v[gxe_pkg::MISC_SC_BREAD +: 2]);
+                dbwin_q   <= v[gxe_pkg::MISC_SC_DBWIN +: 2];
+                if (v[gxe_pkg::MISC_SC_FLIP]) flip_pend_q <= 1'b1;
+              end else begin
+                m_bw0_q   <= merge2(m_bw0_q,   v[gxe_pkg::MISC_BWRITE0 +: 2]);
+                m_bw1_q   <= merge2(m_bw1_q,   v[gxe_pkg::MISC_BWRITE1 +: 2]);
+                m_bread_q <= merge2(m_bread_q, v[gxe_pkg::MISC_BREAD +: 2]);
+                m_bdisp_q <= merge2(m_bdisp_q, v[gxe_pkg::MISC_BDISP +: 2]);
+              end
               if (v[gxe_pkg::MISC_VBLANK] && !vblank_i) m_vblank_q <= 1'b0;
               if (v[gxe_pkg::MISC_INDEX_MOD]) index_q <= v[gxe_pkg::MISC_INDEX +: 2];
               dirty_q <= 1'b1;
@@ -765,7 +798,10 @@ module gxe_fbc #(
       pattern_q <= '0;
       tec_mv_q <= '0; tec_clip_q <= '0; tec_vdc_q <= '0;
       dirty_q <= 1'b1;
-      res_q <= config_i[gxe_pkg::CFG_RES +: 2];
+      res_q <= res_now;
+      flip_pend_q <= 1'b0;
+      flip_q <= 1'b0;
+      dbwin_q <= '0;
     end
   end
 

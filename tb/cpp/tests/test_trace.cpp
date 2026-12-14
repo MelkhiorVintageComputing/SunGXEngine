@@ -64,6 +64,8 @@ uint8_t lanes(uint32_t off, uint32_t size) {
 }
 
 constexpr uint32_t kTimingStatus = GX_FBC_STATUS_BUSY_FIELD | GX_FBC_STATUS_FULL_FIELD;
+// MISC bits where the single-chip layout differs from the 1988 one
+constexpr uint32_t kScMiscBits = 0x03c07f80u;
 
 // Bits of a read that depend on when it happens.
 uint32_t timing_mask(const std::string& blk, uint32_t off) {
@@ -193,6 +195,9 @@ struct Replay {
         // QEMU's TEC only stores: with HAS_TEC_XFORM, what the TEC computed
         // (data, CLIPCHECK) is the model's to check.
         if (env.tec_xform() && (word >= 0x1000 || diverged)) mq = 0;
+        // QEMU's MISC has the 1988 buffer fields; a single-chip GX has
+        // dbuf.c's (doc/errata.md #22): the model checks those bits.
+        if (env.single_chip() && word == GX_FBC_MISC) mq &= ~kScMiscBits;
         if ((v & mq) != (a.val & mq))
           fail(a, "DUT " + hex(v) + ", QEMU " + hex(a.val));
         else if ((v & m) != (e & m))
@@ -200,6 +205,9 @@ struct Replay {
         continue;
       }
       if (!env.has_sys()) continue;   // the integrator's blocks
+      // ALT (the TurboGX's pixel-clock synthesiser) and DHC are the board's,
+      // not the engine's
+      if (a.blk != "dac" && a.blk != "fhc") continue;
       const uint32_t card = (a.blk == "dac" ? 0x000000u : 0x100000u) + word;
       if (a.write) {
         sys.write32(card, a.val, sel);
@@ -230,7 +238,7 @@ void replay(Env& env, const char* name, int abort_after = 0, bool qemu_vram = tr
   }
   std::ifstream vf(base + ".vram", std::ios::binary);
   Bytes qvram((std::istreambuf_iterator<char>(vf)), std::istreambuf_iterator<char>());
-  CHECK_EQ(qvram.size(), size_t(1) << 20);
+  CHECK_EQ(qvram.size(), size_t(env.vram_size()));
 
   Replay r{env};
   env.fbc_host().abort_after = abort_after;
@@ -247,7 +255,7 @@ void replay(Env& env, const char* name, int abort_after = 0, bool qemu_vram = tr
   const Bytes& v = env.fb().image();
   std::string diff;
   int n = 0;
-  for (size_t i = 0; qemu_vram && i < qvram.size() && i < v.size(); i++) {
+  for (size_t i = 0; i < qvram.size() && i < v.size(); i++) {
     if (v[i] == qvram[i]) continue;
     if (n++ < 8) {
       char b[80];
@@ -256,30 +264,78 @@ void replay(Env& env, const char* name, int abort_after = 0, bool qemu_vram = tr
       diff += b;
     }
   }
-  CHECK_MSG(n == 0, std::to_string(n) + " VRAM bytes differ from QEMU:" + diff);
+  if (qemu_vram)
+    CHECK_MSG(n == 0, std::to_string(n) + " VRAM bytes differ from QEMU:" + diff);
+  else
+    note(std::to_string(n) + " VRAM bytes differ from QEMU's (the guest's own VRAM writes)");
   CHECK_EQ(gx_compare(env), std::string());
   note(std::to_string(tr.size()) + " accesses, " + std::to_string(r.draws) + " draws, " +
        std::to_string(r.blits) + " blits, " + std::to_string(r.fonts) + " FONT words");
 }
 
+// The Sun-3 traces are of QEMU's P4 GX: two chips, 1 MiB.
+bool sun3_gx(Env& env) {
+  if (env.single_chip()) {
+    note("single-chip build: the Sun-3 traces are of a two-chip GX; not checked");
+    return false;
+  }
+  if (env.vram_size() != (1u << 20)) {
+    note("VRAM is not 1 MiB: not checked");
+    return false;
+  }
+  return true;
+}
+
+// The TurboGX traces: a TGX (FHC REV 11) with 1 or 4 MiB.
+bool tgx(Env& env, int vram_log2) {
+  if (env.fbc_rev() != 11) {
+    note("FBC_REV is not 11 (TGX): not checked");
+    return false;
+  }
+  if (env.vram_size() != (1u << vram_log2)) {
+    note("VRAM is not " + std::to_string(1 << (vram_log2 - 20)) + " MiB: not checked");
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
+
+// The TurboGX PROMs draw text straight into VRAM, which a register trace
+// does not carry: the final VRAM is the model's to check.
+//
+// The TurboGX (501-2325, 1 MiB, Bt458) PROM on a SPARCstation 5, from probe
+// to the banner: STRAP, the load-clock timing (4 pixels a load clock), the
+// pixel-clock synthesiser through ALT (not ours), FBC init, logo, banner.
+TEST(trace_tgx) {
+  if (!tgx(env, 20)) return;
+  replay(env, "tgx", 0, false);
+}
+
+// The TurboGX+ (501-2253, 4 MiB, Bt467) PROM: 8 pixels a load clock, and
+// STRAP's TWO_BUFFERS.
+TEST(trace_tgxplus) {
+  if (!tgx(env, 22)) return;
+  replay(env, "tgxplus", 0, false);
+}
+
+// The TurboGX+ PROM's own self test (`8 words`, `test screen`), which ends
+// "-- succeeded."
+TEST(trace_tgxplus_test) {
+  if (!tgx(env, 22)) return;
+  replay(env, "tgxplus-test", 0, false);
+}
 
 // PROM 3.0.1 from power-on to the monitor prompt: probe, init (gx-spec 9.1),
 // 15 vertical syncs, logo, banner.
 TEST(trace_prom301_boot) {
-  if (env.vram_size() != (1u << 20)) {   // QEMU's GX has 1 MiB
-    note("VRAM is not 1 MiB: not checked");
-    return;
-  }
+  if (!sun3_gx(env)) return;
   replay(env, "prom301");
 }
 
 // The same, then `kb` typed twelve times: the console scrolls with BLIT.
 TEST(trace_prom301_scroll) {
-  if (env.vram_size() != (1u << 20)) {
-    note("VRAM is not 1 MiB: not checked");
-    return;
-  }
+  if (!sun3_gx(env)) return;
   replay(env, "prom301-scroll");
 }
 
@@ -288,10 +344,7 @@ TEST(trace_prom301_scroll) {
 // a register trace does not carry, so the VRAM is checked against the model
 // only.  Recorded by hand into work/traces (cosim/README.md).
 TEST(trace_openwin) {
-  if (env.vram_size() != (1u << 20)) {
-    note("VRAM is not 1 MiB: not checked");
-    return;
-  }
+  if (!sun3_gx(env)) return;
   replay(env, "openwin", 0, false);
 }
 
@@ -302,10 +355,7 @@ namespace rtb {
 // The boot again, through a host that gives up after 60 clocks and retries,
 // as SBusFPGA's bridge does (~50 SBus clocks): nothing may happen twice.
 TEST(trace_prom301_boot_rerun) {
-  if (env.vram_size() != (1u << 20)) {
-    note("VRAM is not 1 MiB: not checked");
-    return;
-  }
+  if (!sun3_gx(env)) return;
   replay(env, "prom301", 60);
 }
 

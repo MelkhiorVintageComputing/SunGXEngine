@@ -163,10 +163,7 @@ TEST(reg_dac_palette) {
 TEST(reg_thc_vblank_irq) {
   if (!env.has_sys()) return;
   GxDriver& d = env.drv();
-  // a tiny screen so frames come fast (UNIT_CLKS = 1 in the bench)
-  d.thc_w(GX_THC_HCHD, 0x00010008);
-  d.thc_w(GX_THC_HCVS, 0x00010002);
-  d.thc_w(GX_THC_HCVD, 0x00030008);
+  tiny_screen(env);   // so frames come fast
   d.thc_w(GX_THC_HCMISC, 0x04a0);   // VIDEO, SYNCEN, INTEN
   bool seen = false;
   for (int i = 0; i < 2000 && !seen; i++) {

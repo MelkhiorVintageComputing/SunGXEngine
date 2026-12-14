@@ -43,8 +43,20 @@ class RefGx {
   // registers only store what is written (DATA as two 32-bit words).
   bool tec_xform = false;
   RefTec tec;
-  void vblank() { vblank_occ_ = true; }
-  int bdisp() const { return dbuf && bdisp_ == 2; }   // the buffer to display
+  // A single-chip GX (FHC REV >= 5, gx-spec 12.1): CONFIG 12:10 is the width
+  // (1920 and 2048 too) and bit 9 the displayed buffer; MISC has dbuf.c's
+  // buffer fields (13:12 read, 11:10 and 9:8 write, 23:22 the double-buffered
+  // window) and a flip request (25) that is pending (24) until a vertical
+  // blank toggles CONFIG bit 9.
+  bool single_chip = false;
+  void vblank() {
+    vblank_occ_ = true;
+    if (flip_pend_) config ^= 0x200u;
+    flip_pend_ = false;
+  }
+  int bdisp() const {   // the buffer to display
+    return dbuf && (single_chip ? (config & 0x200u) != 0 : bdisp_ == 2);
+  }
 
   std::vector<uint8_t>& vram() { return vram_; }
   const std::vector<uint8_t>& vram() const { return vram_; }
@@ -83,6 +95,8 @@ class RefGx {
   // registers
   uint32_t blit_chk_, data_, draw_, bw0_, bw1_, bread_, bdisp_;
   bool vblank_occ_;
+  bool flip_pend_ = false;
+  uint32_t dbwin_ = 0;
   uint32_t index_;
   uint32_t clipcheck_;
   bool acc_ovf_, acc_pick_;

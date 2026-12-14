@@ -77,8 +77,8 @@ for MISC.VBLANK_OCCURRED), and the integrator's existing blocks own the rest.
 **Variant.** The baseline is the two-chip GX, FHC REV 2 (FBC2), FBID `0x60`,
 1 MiB, 1152×900: it is what `qemu-sun3` models and what the Sun-3/60 PROM 3.0.1
 and SunOS 4.1.1 drive. FBID, REV, the THC REV, the VRAM size (1, 2 or 4 MiB)
-and the set of pitches are parameters. Single-chip (LSC, TGX) additions come
-late (M12).
+and the set of pitches are parameters. Single-chip (LSC, TGX) additions came
+late (M12, `FBC_REV` ≥ 5).
 
 ## 3. Architecture
 
@@ -467,6 +467,28 @@ parameter, 19 × 79 tests. `make ooc OOC_EXTRA="HAS_TEC_XFORM=1'b1"`: XC7A100T,
 128 bits, no sys regs, 111.9 MHz, 11,676 LUTs (+1,809). The first run made
 86.9 MHz: the clip check compared a LUT RAM read in the clock it was read;
 it now takes two clocks an axis.
+
+M12: the single-chip GX, `FBC_REV` ≥ 5 (5-8 the LSC, 11 the TGX;
+`doc/interface.md` 7). THC 0x080-0x0CC hold the Sense Bus Register, the delay
+value, STRAP and the load-clock timing registers, which drive the timing
+generator in place of the 1988 ones (8 or 4 pixels a load clock, from
+STRAP.DAC_MUX); FHC.CONFIG has the 3-bit width field (1920 and 2048 added to
+the engine's pitches) and the displayed buffer in bit 9; MISC has sundiag's
+`dbuf.c` buffer fields and the flip at vertical blank (`flip_o`, for an
+integrator's FHC). The QEMU groundwork (a cg6 in the SPARCstation 5's SBus
+slot, `cosim/qemu-patches/0002`) records the TurboGX and TurboGX+ PROMs and
+the TurboGX+ self test; `trace_tgx`, `trace_tgxplus` and `trace_tgxplus_test`
+replay them, every read matching QEMU (the self test's 68 DRAWs and 66 BLITs
+included). Their VRAM is the model's to check, as the PROMs draw text into
+VRAM themselves (errata #25). Choices: errata #22-#25. The IPX and LX PROMs
+are not at hand, so the LSC (REV 5-8) is built from gx-spec 12.1 alone and
+runs the directed tests only; nothing REV-specific beyond the identity was
+found, and rev 5's "no VRAM access while busy" is the integrator's rule
+(`busy_o`). Bt467's ID was already there (`BT467`); neither TurboGX PROM
+reads it. `test-all` adds three single-chip configurations, 22 × 88 tests.
+`make ooc OOC_EXTRA="FBC_REV=4'd11 DBUF=1'b1"`: XC7A100T, 64 bits, 4 MiB,
+116.0 MHz, 9,642 LUTs (+170 on M10's DBUF build); XC7A35T, 128 bits, no
+sys regs, 114.5 MHz, 10,269 LUTs (+112).
 
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.

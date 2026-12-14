@@ -115,6 +115,7 @@ void Env::bind_models() {
   drv_.reset(new GxDriver(*sim_, *fbc_, *sys_));
   ref_.reset(new RefGx(cfg_.vram_log2));
   ref_->tec_xform = HAS_TEC_XFORM != 0;
+  ref_->single_chip = FBC_REV >= 5;
 }
 
 void Env::power_on_reset(int cycles) {
@@ -130,5 +131,7 @@ bool Env::irq() const { return dut_->dut_irq_o != 0; }
 bool Env::busy() const { return dut_->dut_busy_o != 0; }
 int Env::bdisp() const { return dut_->dut_bdisp_o; }
 bool Env::vblank() const { return dut_->dut_vblank_o != 0; }
+bool Env::vsync() const { return dut_->dut_vsync_o != 0; }
+int Env::flip() const { return dut_->dut_flip_o; }
 
 }  // namespace rtb

@@ -316,11 +316,7 @@ TEST(recipe_pattern_fill) {
 // 10.9: vertical blank by polling MISC.
 TEST(recipe_vblank_poll) {
   GxDriver& d = env.drv();
-  if (env.has_sys()) {
-    d.thc_w(GX_THC_HCHD, 0x00010008);
-    d.thc_w(GX_THC_HCVS, 0x00010002);
-    d.thc_w(GX_THC_HCVD, 0x00030008);
-  }
+  tiny_screen(env);
   d.fbc_w(GX_FBC_MISC, 0x00080000u);
   CHECK(!(d.fbc_r(GX_FBC_MISC) & 0x00080000u));
   bool seen = false;

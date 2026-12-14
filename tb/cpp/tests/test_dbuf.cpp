@@ -20,11 +20,25 @@ constexpr uint32_t kPick = GX_FBC_STATUS_ACC_PICK_FIELD;
 constexpr uint32_t kEn = 1, kDis = 2;   // BWRITE fields
 constexpr uint32_t kNonOverlap = 0xAA80FF00u;   // NONOVERLAP fill in FCOLOR
 
-// MISC: buffer fields only (0 leaves a field as it is)
-void bufs(GxDriver& d, uint32_t w0, uint32_t w1, uint32_t rd, uint32_t disp) {
+// MISC: buffer fields only (0 leaves a field as it is).  A single-chip GX
+// (FBC_REV >= 5) has dbuf.c's layout and shows the buffer CONFIG bit 9 names;
+// without the system blocks that bit is the integrator's, and stays.
+void bufs(Env& env, uint32_t w0, uint32_t w1, uint32_t rd, uint32_t disp) {
+  GxDriver& d = env.drv();
   d.wait_idle();
-  d.fbc_w(GX_FBC_MISC, w0 << 13 | w1 << 11 | rd << 9 | disp << 7);
+  if (!env.single_chip()) {
+    d.fbc_w(GX_FBC_MISC, w0 << 13 | w1 << 11 | rd << 9 | disp << 7);
+    return;
+  }
+  d.fbc_w(GX_FBC_MISC, rd << 12 | w0 << 10 | w1 << 8);
+  if (disp && env.has_sys()) {
+    const uint32_t c = d.fhc_r();
+    d.fhc_w(disp == 2 ? c | 0x200u : c & ~0x200u);
+  }
 }
+
+// Whether bufs() can choose the displayed buffer in this build.
+bool can_disp(Env& env) { return !env.single_chip() || env.has_sys(); }
 
 bool picked(GxDriver& d) {
   d.wait_idle();
@@ -139,11 +153,11 @@ TEST(draw_dbuf_buffers) {
   RefGx& m = env.ref();
   note(env.dbuf() ? std::to_string(m.lines()) + " lines a buffer" : "one buffer");
 
-  bufs(d, kEn, kDis, 1, 1);
+  bufs(env, kEn, kDis, 1, 1);
   d.fill_rect(10, 10, 300, 100, 0x31);       // buffer 0
-  bufs(d, kDis, kEn, 0, 0);
+  bufs(env, kDis, kEn, 0, 0);
   d.fill_rect(200, 50, 500, 200, 0x52);      // buffer 1 (or nothing)
-  bufs(d, kEn, kEn, 0, 0);
+  bufs(env, kEn, kEn, 0, 0);
   d.fill_rect(400, 150, 700, 300, 0x73);     // both
   CHECK_DRV(d.ok());
   CHECK_EQ(gx_compare(env), std::string());
@@ -160,10 +174,10 @@ TEST(draw_dbuf_buffers) {
   }
 
   // Copy out of buffer 1 into buffer 0
-  bufs(d, kEn, kDis, 2, 0);
+  bufs(env, kEn, kDis, 2, 0);
   d.blit(180, 40, 20, 250, 340, 180);
   // XOR from buffer 1's pixels into both, low planes only
-  bufs(d, kEn, kEn, 2, 0);
+  bufs(env, kEn, kEn, 2, 0);
   d.wait_idle();
   d.fbc_w(GX_FBC_RASTEROP, 0xE9805555u);   // PLANE = MASK, ~d
   d.fbc_w(GX_FBC_FCOLOR, 0xff);
@@ -199,12 +213,13 @@ TEST(draw_dbuf_buffers) {
   CHECK_EQ(gx_compare(env), std::string());
 
   // BDISP
-  bufs(d, 0, 0, 0, 2);
+  if (!can_disp(env)) return;
+  bufs(env, 0, 0, 0, 2);
   CHECK_EQ(env.bdisp(), env.dbuf() ? 1 : 0);
-  bufs(d, 0, 0, 0, 1);
+  bufs(env, 0, 0, 0, 1);
   CHECK_EQ(env.bdisp(), 0);
-  bufs(d, 0, 0, 0, 2);
-  bufs(d, 0, 0, 0, 0);   // 0: unchanged
+  bufs(env, 0, 0, 0, 2);
+  bufs(env, 0, 0, 0, 0);   // 0: unchanged
   CHECK_EQ(env.bdisp(), env.dbuf() ? 1 : 0);
 }
 
@@ -215,7 +230,7 @@ TEST(draw_dbuf_random) {
   GxDriver& d = env.drv();
   const int lines = std::min(env.ref().lines(), 900);   // inside gx_setup's clip window
   for (int i = 0; i < 150; i++) {
-    bufs(d, rng.range(0, 2), rng.range(0, 2), rng.range(0, 2), rng.range(0, 2));
+    bufs(env, rng.range(0, 2), rng.range(0, 2), rng.range(0, 2), rng.range(0, 2));
     d.wait_idle();
     d.fbc_w(GX_FBC_RASTEROP, (rng.u32() & ~0x00ff0000u & ~(3u << 22) & ~(3u << 24)) |
                                  (rng.range(1, 2) << 24));

@@ -28,10 +28,17 @@ GXE_SOURCES = ["gxe_pkg.sv", "gxe_fifo.sv", "gxe_tec_fpu.sv", "gxe_tec.sv", "gxe
 
 # FHC.CONFIG.RES: the pitch.  The engine draws at these widths only.
 RES = {1024: 0, 1152: 1, 1280: 2, 1600: 3}
+# A single-chip GX (FHC REV >= 5): the width field 12:10, two more widths.
+SC_WIDTH = {1024: 0, 1152: 2, 1280: 4, 1600: 6, 1920: 1, 2048: 5}
 
 
 def fhc_config(hres, fbid=0x60, rev=1, cpu=0):
-    """FHC.CONFIG as a PROM leaves it: ID, revision, RES, CPU."""
+    """FHC.CONFIG as a PROM leaves it: ID, revision, RES (or the single-chip
+    width field), CPU (two-chip only)."""
+    if rev >= 5:
+        if hres not in SC_WIDTH:
+            raise ValueError(f"a single-chip GX draws 1024 to 2048 pixels wide, not {hres}")
+        return (fbid << 24) | (rev << 20) | (SC_WIDTH[hres] << 10)
     if hres not in RES:
         raise ValueError(f"the GX draws 1024, 1152, 1280 or 1600 pixels wide, not {hres}")
     return (fbid << 24) | (rev << 20) | (RES[hres] << 11) | (cpu << 9)
@@ -66,8 +73,13 @@ class GXEngine(Module):
         self.vblank = Signal()
         self.busy = Signal()
         # dbuf: the VRAM is two buffers, buffer 1 in its upper half; bdisp is
-        # 1 while software wants buffer 1 displayed (MISC.BDISP)
+        # 1 while software wants buffer 1 displayed (MISC.BDISP, or on a
+        # single-chip GX, fbc_rev >= 5, CONFIG bit 9)
         self.bdisp = Signal()
+        # fbc_rev >= 5: one clock at the vertical blank after software asked
+        # for a flip (MISC bit 25); the FHC (whoever drives config) toggles
+        # CONFIG bit 9 then
+        self.flip = Signal()
         # tec_xform: the TEC transforms points (matrices, clip check,
         # autoload into the FBC) instead of only storing its registers
 
@@ -124,11 +136,11 @@ class GXEngine(Module):
             **port_pins,
 
             i_fb_base_i=Constant(fb_base, 32), i_ext_config_i=self.config, i_ext_vblank_i=self.vblank,
-            o_irq_o=Signal(), o_busy_o=self.busy, o_bdisp_o=self.bdisp,
+            o_irq_o=Signal(), o_busy_o=self.busy, o_bdisp_o=self.bdisp, o_flip_o=self.flip,
             o_vblank_o=Signal(), o_vsync_o=Signal(),
             o_vid_we_o=Signal(), o_vid_sel_o=Signal(2), o_vid_idx_o=Signal(8),
             o_vid_data_o=Signal(32), o_dac_ctrl_o=Signal(32), o_cursor_xy_o=Signal(32),
-            o_hcmisc_o=Signal(32), o_timing_o=Signal(192),
+            o_hcmisc_o=Signal(32), o_timing_o=Signal(192), o_qtiming_o=Signal(320),
         )
         for f in GXE_SOURCES:
             platform.add_source(os.path.join(GXE_DIR, f))

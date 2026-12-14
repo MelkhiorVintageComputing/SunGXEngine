@@ -70,7 +70,7 @@ with Sun's OBP 2.15 (`Inputs/OS/ss5.bin`), the TurboGX+ FCode PROM
 `Inputs/OS/Solaris1_1_2.iso`. None of these are committed.
 
 ```sh
-make qemu                                   # with cosim/qemu-patches 0001-0003
+make qemu                                   # with cosim/qemu-patches 0001-0004
 cosim/setup-ss5.sh                          # once, about 3 minutes: work/ss5
 make -C cosim/rtl check FBC_REV=11 VRAM_LOG2=22
 cosim/run-cosim.py ss5-cg6test ss5-openwin
@@ -136,11 +136,19 @@ recorded that), and creates the properties SunOS's cgsix driver reads:
 `width`, `height`, `linebytes`, `vmsize`, `dblbuf` and the timing.
 `fcode/mode.py` turns a mode into `params.fth`, including the THC's
 single-chip timing registers (errata #24). For 1152x900 at 66 Hz they are
-the TurboGX+ PROM's own values.
+the TurboGX+ PROM's own values. Its modes are the TurboGX+ PROM's (from
+1024x768x60 to 1600x1280x76) and 1920x1080x60, with CEA-861's 148.5 MHz
+clock and 2200 x 1125 total, but the line's blanking split 88/40/152 (not
+88/44/148) to count in 8-pixel load clocks. 1920x1080 fits twice in 4 MiB:
+each buffer is half the VRAM, 2 MiB, and the screen 2,073,600 bytes.
+`qemu-patches/0004` has QEMU's GX follow: its screen takes the size the
+timing registers give, and CONFIG's width codes 1920 and 2048 set its pitch.
 
 ```sh
 make -C cosim/fcode MODE=1152x900x66 VMSIZE=4   # toke (fcode-utils): work/fcode/gx-1152x900x66-4M.bin
 cosim/run-cosim.py --rom work/fcode/gx-1152x900x66-4M.bin ss5-cg6test ss5-openwin
+make -C cosim/fcode MODE=1920x1080x60
+cosim/run-cosim.py --rom work/fcode/gx-1920x1080x60-4M.bin ss5-cg6test ss5-openwin
 ```
 
 SunOS 4.1.4 sees `cgsix0: screen 1152x900, double buffered, 4M mappable,
@@ -154,6 +162,14 @@ entry in xnews's off-screen pixmap cache (rows 3200-3263, below the
 screen): the guest itself, as two runs on QEMU's own FBC show, with
 identical screens. Run it again when only that differs.
 
+At 1920x1080 SunOS sees `cgsix0: screen 1920x1080, double buffered, 4M
+mappable, rev 11`, and both workloads pass, screen and VRAM identical:
+`ss5-cg6test` 3.0 million accesses, 51.1 million clocks, longest access
+538,927 clocks (a 1920-pixel-wide copy); `ss5-openwin` 12.3 million clocks.
+cg6test skips `dbuf.c` there ("Resolution not supported for double
+buffering"): it knows the widths 1024, 1152 and 1280 only, and writes
+CONFIG's width code itself.
+
 ## How it fits together
 
 - `qemu-patches/0001-*.patch` (GPL-2.0-or-later, like the file it changes):
@@ -164,7 +180,8 @@ identical screens. Run it again when only that differs.
 - `qemu-patches/0002-*.patch`: the GX as an SBus card in QEMU's sun4m
   machines (`-vga cg6`, its FCode PROM, VRAM size and FHC ID), and the
   single-chip THC registers. `0003`: `-M SS-5,nvram=FILE`, OBP's NVRAM
-  from a file.
+  from a file. `0004`: on a single-chip GX, the screen's size from the THC's
+  timing registers, and the pitches 1920 and 2048.
 - `ss5-console.py` drives a SPARCstation 5 through ttya or ttyb;
   `setup-ss5.sh` uses it to install SunOS 4.1.4, `run-cosim.py` for the
   ss5 workloads.

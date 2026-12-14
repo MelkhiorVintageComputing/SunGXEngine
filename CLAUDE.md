@@ -53,7 +53,7 @@ make ooc                   # Vivado out of context, place and route: Fmax and ar
 make cosim                 # QEMU with the RTL as its FBC vs QEMU's own (cosim/README.md)
 cosim/setup-sunos.sh; cosim/run-cosim.py sunos sunview   # SunOS 4.1.1 and SunView
 cosim/setup-ss5.sh; make -C cosim/rtl FBC_REV=11 VRAM_LOG2=22; cosim/run-cosim.py ss5-cg6test ss5-openwin   # SS-5, TurboGX+, SunOS 4.1.4
-make -C cosim/fcode; cosim/run-cosim.py --rom work/fcode/gx-1152x900x66-4M.bin ss5-openwin   # our FCode PROM (toke)
+make -C cosim/fcode MODE=1920x1080x60; cosim/run-cosim.py --rom work/fcode/gx-1920x1080x60-4M.bin ss5-openwin   # our FCode PROM (toke), any mode
 ```
 
 `trace_` tests replay QEMU's register traffic into the DUT and compare reads

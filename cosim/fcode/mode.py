@@ -19,9 +19,18 @@
 import sys
 
 # name: pixel clock (Hz), h front porch, sync, back porch, v front porch,
-# sync, back porch (pixels and lines)
+# sync, back porch (pixels and lines).  All but the last are the TurboGX+
+# PROM's.  1920x1080x60 is CEA-861's 148.5 MHz mode, with the line's 280
+# blanking pixels split 88/40/152 (not 88/44/148) to count in load clocks.
 MODES = {
+    "1024x768x60": (64125000, 16, 128, 160, 2, 6, 29),
+    "1024x768x70": (74250000, 16, 136, 136, 2, 6, 32),
     "1152x900x66": (94500000, 40, 128, 208, 2, 4, 31),
+    "1152x900x76": (108000000, 32, 128, 192, 2, 4, 31),
+    "1280x1024x67": (117000000, 16, 112, 224, 2, 8, 33),
+    "1280x1024x76": (135000000, 32, 64, 288, 2, 8, 32),
+    "1600x1280x76": (216000000, 24, 216, 280, 2, 8, 50),
+    "1920x1080x60": (148500000, 88, 40, 152, 4, 5, 36),
 }
 
 # FHC.CONFIG 12:10 (doc/interface.md 7.2)

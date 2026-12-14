@@ -1,0 +1,207 @@
+From ed855bb0d5ef1ba5e24c88af90c21f6568b12785 Mon Sep 17 00:00:00 2001
+From: SunGXEngine <build@localhost>
+Date: Mon, 14 Dec 2026 18:50:25 +0100
+Subject: [PATCH] hw/display/cg6: the single-chip GX's screen size and wide
+ pitches
+
+On a single-chip GX (FBC revision 5 or more) the pitch comes from FHC
+CONFIG's 3-bit width field 12:10, which adds 1920 (001) and 2048 (101) to
+the four 1988 pitches; codes 011 and 111 are not known and bit 12 alone
+picks between the two.  The screen's size follows the THC's video timing
+registers, as its PROM programs them: (Q_HDE - Q_HDS) load clocks of 8
+pixels (4 with STRAP.DAC_MUX clear) by Q_VDE - Q_VDS lines.  The console
+is resized when the video is on and the size makes sense; otherwise, and
+on the older boards, the screen stays 1152x900.
+---
+ hw/display/cg6.c | 86 +++++++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 74 insertions(+), 12 deletions(-)
+
+diff --git a/hw/display/cg6.c b/hw/display/cg6.c
+index cba21d39c5..9aaa8affa9 100644
+--- a/hw/display/cg6.c
++++ b/hw/display/cg6.c
+@@ -29,8 +29,10 @@
+  * (MiB), "fhc-id" (FHC CONFIG bits 31:20: board ID, monitor sense and chip
+  * revision) and "thc-rev" make a TurboGX or TurboGX+ out of it, for its PROM
+  * to run; the THC's newer registers (0x080-0x0fc: sense, delay, strap and the
+- * single-chip video timing) only hold their values.  The screen stays
+- * 1152x900.
++ * single-chip video timing) mostly only hold their values.  On a single-chip
++ * GX (FBC revision 5 or more) the screen's size comes from the video timing
++ * registers and the pitch from FHC CONFIG's 3-bit width field, which adds
++ * 1920 and 2048; otherwise the screen is 1152x900.
+  */
+ 
+ #include "qemu/osdep.h"
+@@ -57,7 +59,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(CG6State, CG6)
+ 
+ #define CG6_WIDTH       1152
+ #define CG6_HEIGHT      900
+-#define CG6_MAX_PITCH   1600
++#define CG6_MAX_PITCH   2048
++#define CG6_MAX_HEIGHT  2048
+ #define CG6_VRAM_SIZE   (s->vram_size)
+ 
+ /* Card address map */
+@@ -79,10 +82,19 @@ OBJECT_DECLARE_SIMPLE_TYPE(CG6State, CG6)
+ #define FHC_RES_SHIFT   11
+ #define FHC_RES_1152    (1 << FHC_RES_SHIFT)
+ #define FHC_LITTLE_ENDIAN (1 << 13)
++#define FHC_REV_SHIFT   20
++#define FHC_SC_WIDTH_1920 (1 << 10)     /* single-chip: 1920, or 2048 with bit 12 */
++#define FHC_SC_WIDTH_2048 (1 << 12)
+ 
+ /* THC registers */
+ #define THC_EXT         0x080           /* single-chip registers 0x080-0x0fc */
+ #define THC_EXT_END     0x0fc
++#define THC_STRAP       0x094
++#define THC_STRAP_DAC_MUX (1 << 3)      /* 8 pixels a load clock, else 4 */
++#define THC_Q_HDS       0x0a8
++#define THC_Q_HDE       0x0b0
++#define THC_Q_VDS       0x0c8
++#define THC_Q_VDE       0x0cc
+ #define THC_HCHS        0x800
+ #define THC_HCHSDVS     0x804
+ #define THC_HCREFRESH   0x814
+@@ -219,6 +231,7 @@ struct CG6State {
+     uint32_t thc_rev;
+     uint8_t *vram;
+     bool full_update;
++    int width, height;          /* the screen, as last displayed */
+ 
+     /* Bt458 */
+     uint8_t palette[256][3];
+@@ -379,13 +392,48 @@ static void cg6_vblank(void *opaque)
+ 
+ /* Display */
+ 
++static bool cg6_single_chip(CG6State *s)
++{
++    return ((s->fhc_config >> FHC_REV_SHIFT) & 0xf) >= 5;
++}
++
+ static int cg6_pitch(CG6State *s)
+ {
+-    static const int pitch[4] = { 1024, 1152, 1280, CG6_MAX_PITCH };
++    static const int pitch[4] = { 1024, 1152, 1280, 1600 };
+ 
++    /* Width codes 011 and 111 are not known: bit 12 alone decides */
++    if (cg6_single_chip(s) && (s->fhc_config & FHC_SC_WIDTH_1920)) {
++        return s->fhc_config & FHC_SC_WIDTH_2048 ? 2048 : 1920;
++    }
+     return pitch[field2(s->fhc_config, FHC_RES_SHIFT)];
+ }
+ 
++static uint32_t cg6_thc_ext(CG6State *s, hwaddr reg)
++{
++    return s->thc_ext[(reg - THC_EXT) / 4];
++}
++
++/*
++ * The screen's size.  A single-chip GX's PROM programs the video timing in
++ * load clocks and lines; the active area runs from Q_HDS to Q_HDE and from
++ * Q_VDS to Q_VDE.  Until they make sense (and on the older boards), 1152x900.
++ */
++static void cg6_screen_size(CG6State *s, int *width, int *height)
++{
++    int unit = cg6_thc_ext(s, THC_STRAP) & THC_STRAP_DAC_MUX ? 8 : 4;
++    int w = ((int)cg6_thc_ext(s, THC_Q_HDE) - (int)cg6_thc_ext(s, THC_Q_HDS)) * unit;
++    int h = (int)cg6_thc_ext(s, THC_Q_VDE) - (int)cg6_thc_ext(s, THC_Q_VDS);
++
++    if (cg6_single_chip(s) && w >= 64 && w <= CG6_MAX_PITCH &&
++        h >= 64 && h <= CG6_MAX_HEIGHT) {
++        *width = w;
++        *height = h;
++    } else {
++        *width = CG6_WIDTH;
++        *height = CG6_HEIGHT;
++    }
++}
++
+ /* Number of complete lines the VRAM holds at the current pitch */
+ static int cg6_vram_lines(CG6State *s)
+ {
+@@ -414,7 +462,7 @@ static void cg6_draw_cursor(CG6State *s, uint32_t *line, int y)
+         int x = cx + i;
+         int ol = (((a >> (31 - i)) & 1) | ((b >> (31 - i)) & 1) << 1) & enable;
+ 
+-        if (ol && x >= 0 && x < CG6_WIDTH) {
++        if (ol && x >= 0 && x < s->width) {
+             line[x] = cg6_rgb(s->overlay[ol]);
+         }
+     }
+@@ -429,11 +477,23 @@ static void cg6_update_display(void *opaque)
+     bool video = s->hcmisc & HCMISC_VIDEO;
+     int pitch = cg6_pitch(s);
+     int lines = cg6_vram_lines(s);
+-    int width = MIN(CG6_WIDTH, pitch);
++    int width;
+     g_autofree DirtyBitmapSnapshot *snap = NULL;
+     uint32_t rgb[256];
+-    int i, x, y, y_start = -1;
+-
++    int i, x, y, w, h, y_start = -1;
++
++    /* Follow a new mode only while the video is on, not half programmed */
++    if (video) {
++        cg6_screen_size(s, &w, &h);
++        if (w != s->width || h != s->height) {
++            s->width = w;
++            s->height = h;
++            qemu_console_resize(s->con, w, h);
++            surface = qemu_console_surface(s->con);
++            s->full_update = true;
++        }
++    }
++    width = MIN(s->width, pitch);
+     if (surface_bits_per_pixel(surface) != 32) {
+         return;
+     }
+@@ -447,7 +507,7 @@ static void cg6_update_display(void *opaque)
+                                                   CG6_VRAM_SIZE,
+                                                   DIRTY_MEMORY_VGA);
+ 
+-    for (y = 0; y < CG6_HEIGHT; y++) {
++    for (y = 0; y < s->height; y++) {
+         uint32_t *dst;
+         bool in_vram = y < lines;
+ 
+@@ -455,7 +515,7 @@ static void cg6_update_display(void *opaque)
+             !(in_vram && memory_region_snapshot_get_dirty(&s->vram_mem, snap,
+                                                           y * pitch, pitch))) {
+             if (y_start >= 0) {
+-                dpy_gfx_update(s->con, 0, y_start, CG6_WIDTH, y - y_start);
++                dpy_gfx_update(s->con, 0, y_start, s->width, y - y_start);
+                 y_start = -1;
+             }
+             continue;
+@@ -465,7 +525,7 @@ static void cg6_update_display(void *opaque)
+         }
+ 
+         dst = (uint32_t *)(surface_data(surface) + y * surface_stride(surface));
+-        memset(dst, 0, CG6_WIDTH * sizeof(*dst));
++        memset(dst, 0, s->width * sizeof(*dst));
+         if (video) {
+             if (in_vram) {
+                 const uint8_t *src = s->vram + y * pitch;
+@@ -478,7 +538,7 @@ static void cg6_update_display(void *opaque)
+         }
+     }
+     if (y_start >= 0) {
+-        dpy_gfx_update(s->con, 0, y_start, CG6_WIDTH, y - y_start);
++        dpy_gfx_update(s->con, 0, y_start, s->width, y - y_start);
+     }
+     s->full_update = false;
+ }
+@@ -1741,6 +1801,8 @@ static void cg6_realize(DeviceState *dev, Error **errp)
+ 
+     s->con = graphic_console_init(dev, 0, &cg6_gfx_ops, s);
+     gxe_open(s);
++    s->width = CG6_WIDTH;
++    s->height = CG6_HEIGHT;
+     qemu_console_resize(s->con, CG6_WIDTH, CG6_HEIGHT);
+ }
+ 
+-- 
+2.47.3
+

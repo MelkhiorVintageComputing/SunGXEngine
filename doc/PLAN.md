@@ -497,7 +497,9 @@ keeps OBP's NVRAM in a file). `ss5-cg6test` (sundiag's cg6 test with
 screens and VRAM identical to QEMU's, the RTL as `FBC_REV = 11`, 4 MiB; with
 `DBUF = 1`, RTL only, cg6test passes with its buffer-1 tests and 100 flips.
 The kernel's context save found one more storage difference in the TEC's
-DATA registers (errata #16).
+DATA registers (errata #16). Our own FCode PROM (`cosim/fcode`, from
+SBusFPGA's) runs the same at any of its modes; at 1920x1080 in 4 MiB, with
+`qemu-patches/0004` for QEMU's screen, both workloads are identical too.
 
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.

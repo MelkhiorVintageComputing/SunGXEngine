@@ -40,6 +40,7 @@ make test MEM_DW=128 VRAM_LOG2=22 HAS_SYS_REGS=0
 make test MEM_PORT=litedram  # the VRAM over a LiteDRAM native port (DDR3 model)
 make test DBUF=1 VRAM_LOG2=21  # two buffers, buffer 1 in the VRAM's upper half
 make test HAS_TEC_XFORM=1   # the TEC transforms (tec_ tests; they skip without it)
+make test VRAM_LOG2=23 FBC_REV=11  # 8 MiB, the most an SBus GX's map holds
 make test FBC_REV=11 VRAM_LOG2=22  # a single-chip GX (TurboGX+; 5-8 the LSC): STRAP, load-clock timing, dbuf.c's MISC
 make test-all              # every configuration in TEST_ALL; build/test-*.log
 make wave T=<test>         # build/waves/<test>.vcd
@@ -54,6 +55,7 @@ make cosim                 # QEMU with the RTL as its FBC vs QEMU's own (cosim/R
 cosim/setup-sunos.sh; cosim/run-cosim.py sunos sunview   # SunOS 4.1.1 and SunView
 cosim/setup-ss5.sh; make -C cosim/rtl FBC_REV=11 VRAM_LOG2=22; cosim/run-cosim.py ss5-cg6test ss5-openwin   # SS-5, TurboGX+, SunOS 4.1.4
 make -C cosim/fcode MODE=1920x1080x60; cosim/run-cosim.py --rom work/fcode/gx-1920x1080x60-4M.bin ss5-openwin   # our FCode PROM (toke), any mode
+                           # 8 MiB: cosim/rtl VRAM_LOG2=23, cosim/fcode VMSIZE=8, run-cosim.py --vram 8
 ```
 
 `trace_` tests replay QEMU's register traffic into the DUT and compare reads

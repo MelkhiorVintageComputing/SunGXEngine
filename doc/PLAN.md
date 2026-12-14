@@ -499,7 +499,10 @@ screens and VRAM identical to QEMU's, the RTL as `FBC_REV = 11`, 4 MiB; with
 The kernel's context save found one more storage difference in the TEC's
 DATA registers (errata #16). Our own FCode PROM (`cosim/fcode`, from
 SBusFPGA's) runs the same at any of its modes; at 1920x1080 in 4 MiB, with
-`qemu-patches/0004` for QEMU's screen, both workloads are identical too.
+`qemu-patches/0004` for QEMU's screen, both workloads are identical too,
+as they are with 8 MiB (`VRAM_LOG2 = 23`, the most an SBus GX's map holds).
+`make ooc OOC_CFGS=xc7a100tfgg676-1:64:23:1:1 OOC_EXTRA="FBC_REV=4'd11"`:
+113.9 MHz, 9,730 LUTs. `test-all` has two 8 MiB configurations.
 
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.

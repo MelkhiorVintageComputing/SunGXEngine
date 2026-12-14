@@ -13,7 +13,7 @@ in §5, where the spec leaves room or the engine differs on purpose.
 |---|---|---|---|
 | `MEM_DW` | 64 | 64, 128 | VRAM port data width |
 | `LITEDRAM` | 0 | 0, 1 | VRAM port: 0 the Wishbone master `wbm_*`, 1 a LiteDRAM native user port `ldr_*` (§4) |
-| `VRAM_LOG2` | 20 | 20, 21, 22 | VRAM size, 1 / 2 / 4 MiB |
+| `VRAM_LOG2` | 20 | 20, 21, 22, 23 | VRAM size, 1 / 2 / 4 / 8 MiB. 8 MiB is all an SBus GX's map has room for (VRAM at `0x800000` of 16 MiB) |
 | `CHUNK` | 32 | 8 to 32 | longest burst the engine asks for, in bus words |
 | `CQ_DEPTH`, `AQ_DEPTH` | 16, 16 | powers of two | command queue, attribute-set queue |
 | `HAS_SYS_REGS` | 1 | 0, 1 | include DAC, FHC and THC behind `wbs_sys` |

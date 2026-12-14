@@ -143,12 +143,17 @@ clock and 2200 x 1125 total, but the line's blanking split 88/40/152 (not
 each buffer is half the VRAM, 2 MiB, and the screen 2,073,600 bytes.
 `qemu-patches/0004` has QEMU's GX follow: its screen takes the size the
 timing registers give, and CONFIG's width codes 1920 and 2048 set its pitch.
+It also allows 8 MiB of VRAM (`vram-size=8`), which no Sun board had: from
+the VRAM's offset, `0x800000`, it fills the card's 16 MiB window. 16 MiB
+would not fit, and SunOS's cgsix maps 8 MiB at most anyway.
 
 ```sh
 make -C cosim/fcode MODE=1152x900x66 VMSIZE=4   # toke (fcode-utils): work/fcode/gx-1152x900x66-4M.bin
 cosim/run-cosim.py --rom work/fcode/gx-1152x900x66-4M.bin ss5-cg6test ss5-openwin
 make -C cosim/fcode MODE=1920x1080x60
 cosim/run-cosim.py --rom work/fcode/gx-1920x1080x60-4M.bin ss5-cg6test ss5-openwin
+make -C cosim/rtl FBC_REV=11 VRAM_LOG2=23; make -C cosim/fcode MODE=1152x900x66 VMSIZE=8
+cosim/run-cosim.py --vram 8 --rom work/fcode/gx-1152x900x66-8M.bin ss5-cg6test ss5-openwin
 ```
 
 SunOS 4.1.4 sees `cgsix0: screen 1152x900, double buffered, 4M mappable,
@@ -170,6 +175,14 @@ cg6test skips `dbuf.c` there ("Resolution not supported for double
 buffering"): it knows the widths 1024, 1152 and 1280 only, and writes
 CONFIG's width code itself.
 
+With 8 MiB (`VRAM_LOG2 = 23`) SunOS sees `8M mappable`, and both workloads
+pass at 1920x1080 and `ss5-openwin` at 1152x900. Only xnews uses the VRAM
+past the screen, for its pixmap cache near the end of what the cgsix driver
+calls accessible (`vmsize` MiB / width lines), but never at or past line
+4096. At 1152x900 that puts it at lines 3840-3903, 4.2 MiB in, so beyond
+4 MiB. At 1920 wide, where 8 MiB gives 4369 lines, it caches nothing
+off screen.
+
 ## How it fits together
 
 - `qemu-patches/0001-*.patch` (GPL-2.0-or-later, like the file it changes):
@@ -181,7 +194,7 @@ CONFIG's width code itself.
   machines (`-vga cg6`, its FCode PROM, VRAM size and FHC ID), and the
   single-chip THC registers. `0003`: `-M SS-5,nvram=FILE`, OBP's NVRAM
   from a file. `0004`: on a single-chip GX, the screen's size from the THC's
-  timing registers, and the pitches 1920 and 2048.
+  timing registers, and the pitches 1920 and 2048; 8 MiB of VRAM.
 - `ss5-console.py` drives a SPARCstation 5 through ttya or ttyb;
   `setup-ss5.sh` uses it to install SunOS 4.1.4, `run-cosim.py` for the
   ss5 workloads.

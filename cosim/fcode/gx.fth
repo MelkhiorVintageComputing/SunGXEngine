@@ -1,7 +1,7 @@
 \ SPDX-License-Identifier: GPL-2.0-only
 \
 \ FCode PROM for an SBus GX (cgsix) in QEMU's SPARCstation 5, at any of
-\ cosim/fcode/mode.py's display modes and 1, 2 or 4 MiB of VRAM: the card
+\ cosim/fcode/mode.py's display modes and 1, 2, 4 or 8 MiB of VRAM: the card
 \ the SunGXEngine can be as a single-chip GX (FBC_REV 11).  Sun's TurboGX
 \ PROMs know their own boards' modes only.
 \

@@ -53,7 +53,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPARC = os.path.join(ROOT, "work/qemu/build/qemu-system-sparc")
 PROM = os.path.join(ROOT, "Inputs/OS/ss5.bin")
 GX_ROM = os.path.join(ROOT, "Inputs/OS/SUNW,501-2253.bin")
-GX_VRAM, GX_VRAM_SIZE = 0x50800000, 4 << 20      # slot 3, as scripts/qemu-trace.py
+GX_VRAM = 0x50800000                             # slot 3, as scripts/qemu-trace.py
 
 IAC, BRK = 0xFF, 0xF3
 
@@ -93,6 +93,8 @@ def main():
     ap.add_argument("--rom", default=None,
                     help="the GX's FCode PROM (implies --gx): Sun's 501-2253 by default, "
                          "or one from cosim/fcode")
+    ap.add_argument("--vram", type=int, default=4, choices=[1, 2, 4, 8],
+                    help="the GX's VRAM, MiB (8: qemu-patches/0004, and a PROM from cosim/fcode)")
     ap.add_argument("--echo", action="store_true", help="copy the console to stdout")
     ap.add_argument("--ctl", default=None, help="a FIFO to read more steps from")
     ap.add_argument("--nvram", default=None,
@@ -134,7 +136,7 @@ def main():
            "-serial", "chardev:con" if a.port == "ttyb" else "null"]
     if a.gx or a.rom:
         cmd += ["-vga", "cg6", "-global", f"cg6.romfile={a.rom or GX_ROM}",
-                "-global", "cg6.vram-size=4", "-global", "cg6.fhc-id=0x60B00000"]
+                "-global", f"cg6.vram-size={a.vram}", "-global", "cg6.fhc-id=0x60B00000"]
     else:
         cmd += ["-vga", "none"]
     cmd += extra
@@ -169,7 +171,7 @@ def main():
             if quiet is not None:
                 now = time.time()
                 if now >= quiet[3]:
-                    qmp.cmd("pmemsave", val=GX_VRAM, size=GX_VRAM_SIZE, filename=vram_tmp)
+                    qmp.cmd("pmemsave", val=GX_VRAM, size=a.vram << 20, filename=vram_tmp)
                     with open(vram_tmp, "rb") as f:
                         h = hashlib.sha1(f.read()).digest()
                     if h != quiet[1]:
@@ -210,7 +212,7 @@ def main():
                     if qmp is None:
                         qmp = qemu_trace.Qmp(qmp_path)
                     qmp.cmd("stop")
-                    qmp.cmd("pmemsave", val=GX_VRAM, size=GX_VRAM_SIZE, filename=a.save + ".vram")
+                    qmp.cmd("pmemsave", val=GX_VRAM, size=a.vram << 20, filename=a.save + ".vram")
                     qmp.cmd("screendump", filename=a.save + ".ppm")
                     qmp.cmd("quit")
                     try:

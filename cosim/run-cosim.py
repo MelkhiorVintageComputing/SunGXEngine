@@ -80,6 +80,7 @@ DEFAULT = ["boot", "scroll"]
 # shell is csh.
 CON = os.path.join(ROOT, "cosim/ss5-console.py")
 SS5_DISK = os.path.join(ROOT, "work/ss5/sunos414.img")
+VRAM_MIB = 4                                     # --vram
 SS5_NVRAM = os.path.join(ROOT, "work/ss5/nvram-gx.bin")
 SS5_LOGIN = ["login: =>root"]
 SS5 = {
@@ -127,7 +128,8 @@ def run(name, rtl, rom=None):
     if name in SS5:
         steps, until = SS5[name]
         cmd = [sys.executable, CON, "-t", "3600", "--gx", "--port", "ttyb", "--nvram", SS5_NVRAM,
-               "--save", out] + (["--rom", rom] if rom else []) + (["-u", until] if until else []) + [out + ".console"] + steps + [
+               "--save", out, "--vram", str(VRAM_MIB)] + (["--rom", rom] if rom else []) + (
+               ["-u", until] if until else []) + [out + ".console"] + steps + [
                "--", "-drive", f"file={SS5_DISK},if=scsi,bus=0,unit=3,format=raw", "-snapshot"]
     else:
         cmd = [sys.executable, TRACE, out, "--timeout", "1800"] + WORKLOADS[name]
@@ -164,7 +166,12 @@ def main():
     ap.add_argument("--rom", default=None,
                     help="ss5-* workloads: the GX's FCode PROM, one from cosim/fcode instead of "
                          "Sun's 501-2253")
+    ap.add_argument("--vram", type=int, default=4, choices=[4, 8],
+                    help="ss5-* workloads: the GX's VRAM, MiB; 8 needs --rom and a library "
+                         "built with VRAM_LOG2=23")
     a = ap.parse_args()
+    global VRAM_MIB
+    VRAM_MIB = a.vram
     if a.rtl_only and any(not w.endswith("cg6test") for w in a.workloads):
         ap.error("--rtl-only is for the cg6test workloads, which check themselves")
     for w in a.workloads:
@@ -177,6 +184,8 @@ def main():
     ss5 = ss5.pop()
     if a.rom and not ss5:
         ap.error("--rom is for the ss5-* workloads")
+    if a.vram != 4 and not a.rom:
+        ap.error("Sun's PROM is for 4 MiB: --vram 8 needs --rom")
     if a.rom and not os.path.exists(a.rom):
         sys.exit(f"{a.rom} missing: make -C cosim/fcode")
     if ss5 and not (os.path.exists(SS5_DISK) and os.path.exists(SS5_NVRAM)):
@@ -187,10 +196,11 @@ def main():
         sys.exit(f"{LIB} missing: make -C cosim/rtl")
     with open(os.path.join(ROOT, "work/lib/libgxertl.cfg")) as f:
         cfg = f.read().split()
-    want = ["v22", "r11"] if ss5 else ["v20", "r1"]
+    v = {4: 22, 8: 23}[a.vram]
+    want = [f"v{v}", "r11"] if ss5 else ["v20", "r1"]
     if not all(t in cfg for t in want):
         sys.exit(f"{LIB} is built for {' '.join(cfg)}: make -C cosim/rtl "
-                 + ("FBC_REV=11 VRAM_LOG2=22" if ss5 else "FBC_REV=1 VRAM_LOG2=20"))
+                 + (f"FBC_REV=11 VRAM_LOG2={v}" if ss5 else "FBC_REV=1 VRAM_LOG2=20"))
     hdr = os.path.join(ROOT, "work/qemu/hw/display/gxe_rtl.h")
     if not os.path.exists(hdr) or not filecmp.cmp(hdr, os.path.join(ROOT, "cosim/rtl/gxe_rtl.h"),
                                                   shallow=False):

@@ -38,8 +38,8 @@ WIDTH_CODE = {1024: 0b000, 1152: 0b010, 1280: 0b100, 1600: 0b110, 1920: 0b001, 2
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in MODES or sys.argv[2] not in ("1", "2", "4"):
-        sys.exit(f"usage: mode.py {{{'|'.join(MODES)}}} {{1|2|4}}")
+    if len(sys.argv) != 3 or sys.argv[1] not in MODES or sys.argv[2] not in ("1", "2", "4", "8"):
+        sys.exit(f"usage: mode.py {{{'|'.join(MODES)}}} {{1|2|4|8}}")
     name, vmsize = sys.argv[1], int(sys.argv[2])
     w, h, refresh = (int(x) for x in name.split("x"))
     pix, hfp, hsync, hbp, vfp, vsync, vbp = MODES[name]

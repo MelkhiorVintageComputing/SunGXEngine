@@ -1,8 +1,8 @@
-From ed855bb0d5ef1ba5e24c88af90c21f6568b12785 Mon Sep 17 00:00:00 2001
+From c22d9c220f4b52dbcf1fe42a305792b4e8e15fc9 Mon Sep 17 00:00:00 2001
 From: SunGXEngine <build@localhost>
 Date: Mon, 14 Dec 2026 18:50:25 +0100
-Subject: [PATCH] hw/display/cg6: the single-chip GX's screen size and wide
- pitches
+Subject: [PATCH] hw/display/cg6: the single-chip GX's screen size, wide
+ pitches, 8 MiB
 
 On a single-chip GX (FBC revision 5 or more) the pitch comes from FHC
 CONFIG's 3-bit width field 12:10, which adds 1920 (001) and 2048 (101) to
@@ -12,12 +12,16 @@ registers, as its PROM programs them: (Q_HDE - Q_HDS) load clocks of 8
 pixels (4 with STRAP.DAC_MUX clear) by Q_VDE - Q_VDS lines.  The console
 is resized when the video is on and the size makes sense; otherwise, and
 on the older boards, the screen stays 1152x900.
+
+"vram-size" also takes 8 (MiB), which fills the card's window from the
+VRAM's offset (0x800000) to its end.  No Sun board had it; a PROM that
+says so (its "vmsize" property) is needed for software to use it.
 ---
- hw/display/cg6.c | 86 +++++++++++++++++++++++++++++++++++++++++-------
- 1 file changed, 74 insertions(+), 12 deletions(-)
+ hw/display/cg6.c | 92 ++++++++++++++++++++++++++++++++++++++++--------
+ 1 file changed, 78 insertions(+), 14 deletions(-)
 
 diff --git a/hw/display/cg6.c b/hw/display/cg6.c
-index cba21d39c5..9aaa8affa9 100644
+index cba21d39c5..9e2efd02a3 100644
 --- a/hw/display/cg6.c
 +++ b/hw/display/cg6.c
 @@ -29,8 +29,10 @@
@@ -193,7 +197,20 @@ index cba21d39c5..9aaa8affa9 100644
      }
      s->full_update = false;
  }
-@@ -1741,6 +1801,8 @@ static void cg6_realize(DeviceState *dev, Error **errp)
+@@ -1692,8 +1752,10 @@ static void cg6_realize(DeviceState *dev, Error **errp)
+                           CG6_BLOCK_SIZE);
+     memory_region_add_subregion(&s->card, CG6_FHC_OFFSET, &s->fhc_mem);
+ 
+-    if (s->vram_mib != 1 && s->vram_mib != 2 && s->vram_mib != 4) {
+-        error_setg(errp, "cg6: vram-size must be 1, 2 or 4 (MiB)");
++    /* 8 MiB fills the card's window, from CG6_VRAM_OFFSET to its end */
++    if (s->vram_mib != 1 && s->vram_mib != 2 && s->vram_mib != 4 &&
++        s->vram_mib != 8) {
++        error_setg(errp, "cg6: vram-size must be 1, 2, 4 or 8 (MiB)");
+         return;
+     }
+     s->vram_size = s->vram_mib * MiB;
+@@ -1741,6 +1803,8 @@ static void cg6_realize(DeviceState *dev, Error **errp)
  
      s->con = graphic_console_init(dev, 0, &cg6_gfx_ops, s);
      gxe_open(s);

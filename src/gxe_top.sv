@@ -21,7 +21,7 @@
 module gxe_top #(
     parameter int         MEM_DW       = 64,       // 64 or 128
     parameter bit         LITEDRAM     = 1'b0,     // VRAM port: Wishbone (0) or LiteDRAM (1)
-    parameter int         VRAM_LOG2    = 20,       // 20, 21, 22: 1, 2, 4 MiB
+    parameter int         VRAM_LOG2    = 20,       // 20-23: 1, 2, 4, 8 MiB
     parameter int         CHUNK        = 32,
     parameter int         CQ_DEPTH     = 16,
     parameter int         AQ_DEPTH     = 16,

@@ -44,7 +44,7 @@
 
 module gxe_engine #(
     parameter int MEM_DW     = 64,
-    parameter int VRAM_LOG2  = 20,     // 1, 2 or 4 MiB
+    parameter int VRAM_LOG2  = 20,     // 1, 2, 4 or 8 MiB
     parameter int CHUNK      = 32,     // bus words per chunk
     parameter int LEN_W      = $clog2(CHUNK + 2),
     parameter bit HAS_POLY   = 1'b1,   // general quads; else rectangles only

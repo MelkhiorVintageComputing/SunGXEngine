@@ -9,6 +9,7 @@
 #   make test MEM_DW=128 VRAM_LOG2=22
 #   make test MEM_PORT=litedram   the VRAM over a LiteDRAM native port
 #   make test DBUF=1 VRAM_LOG2=21  two buffers (each half the VRAM)
+#   make test VRAM_LOG2=23 FBC_REV=11  8 MiB, the most an SBus GX's map holds
 #   make test HAS_TEC_XFORM=1      the TEC transform pipeline
 #   make test FBC_REV=11           a single-chip GX (TurboGX: TGX; 5-8: LSC)
 #   make test-all     every configuration in TEST_ALL
@@ -48,8 +49,8 @@ LITEDRAM := $(if $(filter litedram,$(MEM_PORT)),1,0)
 ifeq ($(filter $(MEM_DW),64 128),)
 $(error MEM_DW must be 64 or 128)
 endif
-ifeq ($(filter $(VRAM_LOG2),20 21 22),)
-$(error VRAM_LOG2 must be 20, 21 or 22)
+ifeq ($(filter $(VRAM_LOG2),20 21 22 23),)
+$(error VRAM_LOG2 must be 20, 21, 22 or 23)
 endif
 
 GX_DOC := Inputs/doc/SunGX_Analysis/generated
@@ -113,7 +114,8 @@ TEST_ALL := 64:20:32:1:1:0:w:0:0:1 128:20:32:1:1:0:w:0:0:1 64:22:32:1:1:0:w:0:0:
             128:20:32:0:0:40:w:0:0:1 64:20:32:1:1:0:l:0:0:1 128:22:32:1:1:0:l:0:0:1 128:20:32:0:1:0:l:0:0:1 \
             64:20:8:1:0:40:l:0:0:1 64:21:32:1:1:0:w:1:0:1 128:22:8:0:1:0:l:1:0:1 128:21:32:1:0:0:w:1:0:1 \
             64:20:32:1:1:0:w:0:1:1 128:21:16:0:1:40:l:1:1:1 64:20:8:1:0:0:w:0:1:1 \
-            64:20:32:1:1:0:w:0:0:11 128:22:32:1:1:0:l:1:0:11 64:21:32:0:1:40:w:1:0:6
+            64:20:32:1:1:0:w:0:0:11 128:22:32:1:1:0:l:1:0:11 64:21:32:0:1:40:w:1:0:6 \
+            64:23:32:1:1:0:w:0:0:11 128:23:16:0:1:0:l:1:0:11
 
 test-all:
 	@mkdir -p $(BUILD); for c in $(TEST_ALL); do \
@@ -143,6 +145,10 @@ lint:
 	  $(VERILATOR) --lint-only -Wall $$g --top-module gxe_top $(RTL) || exit 1; \
 	  $(VERILATOR) --lint-only -Wall $$g --top-module $(TOP) $(RTL) $(TB_SV) || exit 1; \
 	done; done; done; done
+	@for g in "-GVRAM_LOG2=23 -GFBC_REV=4'd11" "-GVRAM_LOG2=23 -GMEM_DW=128 -GDBUF=1'b1 -GLITEDRAM=1'b1 -GFBC_REV=4'd11"; do \
+	  $(VERILATOR) --lint-only -Wall $$g --top-module gxe_top $(RTL) || exit 1; \
+	  $(VERILATOR) --lint-only -Wall $$g --top-module $(TOP) $(RTL) $(TB_SV) || exit 1; \
+	done
 	@echo "lint clean"
 
 lint-icarus:

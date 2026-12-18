@@ -9,7 +9,9 @@
 // (26:0) after a hidden 1.  Every operation is the exact result rounded to a
 // 28-bit significand, to nearest with ties away from zero.  Beyond the
 // largest magnitude it saturates and sets EXCEPTION; below the smallest it is
-// zero.
+// zero.  Conversions to INT and 16.16 round the significand to 24 bits, as
+// FLOAT reads do, and truncate that toward zero; a quad's autoloaded corners
+// truncate the 28-bit value (errata #26).
 
 #pragma once
 
@@ -38,7 +40,7 @@ class RefTec {
   uint64_t add(uint64_t a, uint64_t b);
   uint64_t div(uint64_t a, uint64_t b);
   uint64_t from_host(int type, uint32_t v, uint64_t old);   // type: VDC.TYPE
-  uint32_t to_host(int type, uint64_t a);
+  uint32_t to_host(int type, uint64_t a, bool full = false);   // full: 28 bits
   static uint64_t neg(uint64_t a);
   static bool less(uint64_t a, uint64_t b);
 

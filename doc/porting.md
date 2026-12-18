@@ -61,6 +61,12 @@ Points to know:
   stays clear until `cg6_accel.vblank` is driven with one clock per frame.
   Only software that polls MISC for vblank (sundiag) needs it; the PROM and
   the kernels use the THC.
+- **A single-chip GX** (`fbc_rev` ≥ 5, as the TurboGX+). Drive
+  `cg6_accel.line` with the scan-out's current line (0 at the end of the
+  active area) and `cg6_accel.vds` with the THC's Q_VDS: XGL reads them in
+  the TEC page to time its buffer flips (errata #27). With two buffers in
+  4 MiB, make the VRAM window show the VRAM again from + 4 MiB: XGL reaches
+  the buffers at + 4 MiB and + 6 MiB (errata #28).
 - **Byte lanes.** The engine writes pixel (x, y) at byte `base_fb + y·pitch + x`,
   with lane *i* at address + *i*. That is LiteX's convention, and the one
   `cg6_fb` scans out.

@@ -70,7 +70,7 @@ with Sun's OBP 2.15 (`Inputs/OS/ss5.bin`), the TurboGX+ FCode PROM
 `Inputs/OS/Solaris1_1_2.iso`. None of these are committed.
 
 ```sh
-make qemu                                   # with cosim/qemu-patches 0001-0004
+make qemu                                   # with cosim/qemu-patches 0001-0005
 cosim/setup-ss5.sh                          # once, about 3 minutes: work/ss5
 make -C cosim/rtl check FBC_REV=11 VRAM_LOG2=22
 cosim/run-cosim.py ss5-cg6test ss5-openwin
@@ -183,6 +183,43 @@ calls accessible (`vmsize` MiB / width lines), but never at or past line
 4 MiB. At 1920 wide, where 8 MiB gives 4369 lines, it caches nothing
 off screen.
 
+## Solaris 2.4
+
+The same SPARCstation 5 and TurboGX+ run Solaris 2.4 (SunOS 5.4), installed
+from `Inputs/OS/solaris_2.4_sparc.iso` with the CD's 36 patches, after
+SunLEOEngine's recipe. XGL 3.1, the 3D library of Solaris 2.4, drives the GX's
+TEC directly, and the Driver Developer Kit's test suite for it, denizen, checks
+what it draws against images taken on a real cg6. `doc/solaris.md` has what
+the kits hold and the results.
+
+```sh
+make qemu                                   # with cosim/qemu-patches 0001-0005
+cosim/setup-ss5.sh                          # its NVRAMs
+cosim/setup-sol24.sh                        # once, about 40 minutes: work/sol24
+cosim/setup-denizen.sh                      # once: denizen, from the DDK, onto that disk
+make -C cosim/rtl FBC_REV=11 VRAM_LOG2=22
+cosim/run-cosim.py sol24-console sol24-openwin
+make -C cosim/rtl FBC_REV=11 VRAM_LOG2=22 HAS_TEC_XFORM=1 DBUF=1
+cosim/run-cosim.py --denizen ALL sol24-denizen   # hours; the default is the line area
+```
+
+| Workload | What |
+|---|---|
+| `sol24-console` | boot to a root shell on ttyb, list `/etc` and `/usr/bin` on the GX console |
+| `sol24-openwin` | OpenWindows 3.4: the X11R5 server, olwm, the console cmdtool, the listing in it |
+| `sol24-denizen` | denizen's areas (`--denizen`, `ALL` for all 25), on the RTL alone with `HAS_TEC_XFORM = 1`; the images of the tests that fail are kept in `work/runs/sol24-denizen-rtl.img/` with Sun's and a difference map |
+
+`sol24-denizen` needs the transforming TEC: QEMU's only stores what it is
+given, so XGL draws little or nothing on it (with QEMU's own FBC, 10 of the
+27 line tests fail). `DBUF = 1` gives XGL the two buffers the PROM promises
+(`dblbuf`); `qemu-patches/0005` shows the VRAM's halves where XGL looks for
+them (errata #28) and answers the TEC page's LINECOUNT and VDS from QEMU's
+THC (errata #27). Without it the first double-buffered test (`ras4`) takes
+XGL past the end of QEMU's 4 MiB of VRAM, and Solaris reboots.
+
+`cosim/denizen-img.py` decodes denizen's `.img` files and compares two by
+colour (each machine allocates colour indices its own way).
+
 ## How it fits together
 
 - `qemu-patches/0001-*.patch` (GPL-2.0-or-later, like the file it changes):
@@ -194,10 +231,13 @@ off screen.
   machines (`-vga cg6`, its FCode PROM, VRAM size and FHC ID), and the
   single-chip THC registers. `0003`: `-M SS-5,nvram=FILE`, OBP's NVRAM
   from a file. `0004`: on a single-chip GX, the screen's size from the THC's
-  timing registers, and the pitches 1920 and 2048; 8 MiB of VRAM.
+  timing registers, and the pitches 1920 and 2048; 8 MiB of VRAM. `0005`:
+  XGL's views of a single-chip GX (the VRAM again at +4 MiB, the TEC page's
+  LINECOUNT and VDS).
 - `ss5-console.py` drives a SPARCstation 5 through ttya or ttyb;
-  `setup-ss5.sh` uses it to install SunOS 4.1.4, `run-cosim.py` for the
-  ss5 workloads.
+  `setup-ss5.sh` uses it to install SunOS 4.1.4, `setup-sol24.sh` Solaris
+  2.4 (and `setup-denizen.sh` denizen onto it), `run-cosim.py` for the
+  ss5 and sol24 workloads.
 - `rtl/gxe_rtl.h` (MIT) is the C ABI, version-checked at load.
   `rtl/gxe_rtl.cpp` is `tb/sv/tb_top.sv` with the testbench's kernel and
   Wishbone models, over QEMU's VRAM. An access runs until it completes and

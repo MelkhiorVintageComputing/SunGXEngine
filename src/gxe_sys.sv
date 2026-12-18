@@ -48,6 +48,8 @@ module gxe_sys #(
     output logic          vblank_o,       // one clock at the start of vertical blank
     output logic          vsync_o,        // vertical sync, active high
     output logic          irq_o,          // vertical-blank interrupt (level)
+    output logic [10:0]   line_o,         // the current line (HCHSDVS.CVLINE)
+    output logic [31:0]   vds_o,          // single-chip: Q_VDS
 
     // video state
     output logic          vid_we_o,       // one clock per committed entry or row
@@ -131,6 +133,8 @@ module gxe_sys #(
   wire vsync = line_q > vss && line_q <= vse;
   assign vblank_o = vblank_q;
   assign vsync_o  = vsync;
+  assign line_o   = line_q;
+  assign vds_o    = SC ? qv_q[2] : '0;
 
   // ---- DAC state --------------------------------------------------------------
   logic [7:0]  dac_addr_q;

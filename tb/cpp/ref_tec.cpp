@@ -148,19 +148,22 @@ uint64_t RefTec::from_host(int type, uint32_t v, uint64_t old) {
   }
 }
 
-uint32_t RefTec::to_host(int type, uint64_t a) {
+uint32_t RefTec::to_host(int type, uint64_t a, bool full) {
   Num n = unpack(a);
   switch (type) {
     case 0:
     case 1: {
       if (!n.e) return 0;
+      // the significand rounded to 24 bits as for FLOAT (full: kept), then
+      // truncated toward zero (errata #26)
+      const uint64_t m = full ? n.m : ((n.m >> 4) + ((n.m >> 3) & 1)) << 4;
       int sh = n.e - 154 + (type == 1 ? 16 : 0);
       uint64_t mag;
       if (sh >= 0) {
-        mag = sh <= 8 ? n.m << sh : uint64_t(1) << 40;
+        mag = sh <= 8 ? m << sh : uint64_t(1) << 40;
       } else {
         int r = -sh;
-        mag = r >= 29 ? 0 : (n.m >> r) + ((n.m >> (r - 1)) & 1);
+        mag = r >= 30 ? 0 : m >> r;
       }
       if (mag > 0x7fffffffu + uint64_t(n.s)) {
         clip_ |= 1u << 31;
@@ -253,7 +256,9 @@ void RefTec::point(int type, uint32_t obj, uint32_t v) {
     const int src = vdc_en ? 8 : 4;
     const uint32_t port = 0x800 + 0x40 * obj;
     for (int a = n - 1; a >= 0; a--) {
-      uint32_t val = to_host(0, d_[src + a]);
+      // a quad's corners from all 28 bits, the other objects' as INT reads
+      // (errata #26)
+      uint32_t val = to_host(0, d_[src + a], obj == 3);
       if (autoload) autoload(port + 4 * uint32_t(a), val, code[a]);
     }
   }

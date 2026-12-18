@@ -126,6 +126,10 @@ package gxe_pkg;
   localparam logic [11:0] TEC_MV_MATRIX  = 12'h000;
   localparam logic [11:0] TEC_CLIPCHECK  = 12'h004;
   localparam logic [11:0] TEC_VDC_MATRIX = 12'h008;
+  // single-chip only, read: THC state in the TEC page, for DGA clients
+  // (XGL's GxRegs.h, errata #27)
+  localparam logic [11:0] TEC_LINECOUNT  = 12'h09c;   // the current line
+  localparam logic [11:0] TEC_VDS        = 12'h0c8;   // THC Q_VDS
   localparam logic [11:0] TEC_COMMAND0   = 12'h010;
   localparam logic [11:0] TEC_DATA0      = 12'h100;
   localparam int VDC_TYPE = 13;                 // 15:13

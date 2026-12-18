@@ -6,8 +6,11 @@
 // Every access is mirrored into the reference model; the hand-worked values
 // below also hold the model to the manual.
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 #include "Vtb_top.h"
 #include "gx_check.h"
@@ -113,21 +116,31 @@ TEST(tec_convert) {
   };
   put(kFloat, fb(1.5f));
   CHECK_EQ(get(kFloat), fb(1.5f));
-  CHECK_EQ(get(kInt), 2u);             // to nearest, ties away from zero
+  // INT and 16.16: the value as FLOAT reads it, truncated toward zero (errata #26)
+  CHECK_EQ(get(kInt), 1u);
   CHECK_EQ(get(kFixed), 0x18000u);
   put(kFloat, fb(-2.5f));
-  CHECK_EQ(get(kInt), uint32_t(-3));
-  put(kFloat, fb(0.49999997f));
+  CHECK_EQ(get(kInt), uint32_t(-2));
+  put(kFloat, fb(0.99999994f));
   CHECK_EQ(get(kInt), 0u);
+  put(kFloat, fb(-0.99999994f));
+  CHECK_EQ(get(kInt), 0u);
+  put(kFloat, fb(1.0f / 3));           // 0x5555.55
+  CHECK_EQ(get(kFixed), 0x5555u);
+  put(kFloat, fb(-1.0f / 3));
+  CHECK_EQ(get(kFixed), uint32_t(-0x5555));
   put(kInt, uint32_t(-7));
   CHECK_EQ(get(kFloat), fb(-7.0f));
   put(kFixed, 0xffff8000u);             // -0.5
   CHECK_EQ(get(kFloat), fb(-0.5f));
-  CHECK_EQ(get(kInt), uint32_t(-1));
-  put(kInt, 0x0123457u);                // 28 bits: exact
+  CHECK_EQ(get(kInt), 0u);
+  put(kInt, 0x0123457u);                // 24 bits or fewer: exact
   CHECK_EQ(get(kInt), 0x0123457u);
-  put(kInt, 0x12345679u);               // 29 bits: the last one rounds up
-  CHECK_EQ(get(kInt), 0x1234567au);
+  put(kInt, 0x0fffffffu);               // 28 bits are kept, and read through 24
+  CHECK_EQ(get(kFloat), fb(268435456.0f));
+  CHECK_EQ(get(kInt), 0x10000000u);
+  put(kInt, 0x12345679u);               // 29 bits: 0x1234567a kept, 0x12345680 read
+  CHECK_EQ(get(kInt), 0x12345680u);
   put(kFloat, fb(1e-40f));              // denormal: zero
   CHECK_EQ(get(kFloat), 0u);
   CHECK_EQ(d.tec_r(GX_TEC_CLIPCHECK) & kExc, 0u);
@@ -238,10 +251,11 @@ TEST(tec_points) {
         for (int r = 0; r < 4; r++) o[c] += in[r] * m[r][c];
       }
       const double ex = o[0] * 0.1 + 576, ey = o[1] * -0.1 + 450;
-      if (std::fabs(sx - ex) > 0.51 || std::fabs(sy - ey) > 0.51) off++;
+      // truncated toward zero (all positive here): sx in (ex - 1, ex]
+      if (sx > ex + 1e-3 || sx < ex - 1.001 || sy > ey + 1e-3 || sy < ey - 1.001) off++;
       n++;
     }
-  note(std::to_string(n) + " points, " + std::to_string(off) + " off by more than rounding");
+  note(std::to_string(n) + " points, " + std::to_string(off) + " off by more than truncation");
   CHECK_EQ(off, 0);
   CHECK_EQ(d.tec_r(GX_TEC_MV_MATRIX), 0x710u);   // Z seen: cleared by the X write
   CHECK_DRV(d.ok());
@@ -352,6 +366,45 @@ TEST(tec_relative) {
   // the FBC got both points (absolute): POINT loads every vertex
   CHECK_EQ(d.fbc_r(GX_FBC_X3), 30u);
   CHECK_EQ(d.fbc_r(GX_FBC_Y3), 44u);
+  // Autoload converts as INT reads do: x' = 0.75x + 11, y' = 0.5y + 1.25 to
+  // the FLOAT value, truncated toward zero (errata #26)
+  d.tec_w(GX_TEC_VDC_MATRIX, kFloat);
+  const float m2[6] = {0.75f, 0, 11, 0, 0.5f, 1.25f};
+  for (int i = 0; i < 6; i++) d.tec_w(data(20 + i), fb(m2[i]));
+  d.tec_w(GX_TEC_VDC_MATRIX, kInt);
+  d.tec_w(GX_TEC_IPOINTABSY, 7);
+  d.tec_w(GX_TEC_IPOINTABSX, 5);                // (14.75, 4.75)
+  CHECK_EQ(d.fbc_r(GX_FBC_X3), 14u);
+  CHECK_EQ(d.fbc_r(GX_FBC_Y3), 4u);
+  d.tec_w(GX_TEC_IPOINTABSY, uint32_t(-16));
+  d.tec_w(GX_TEC_IPOINTABSX, uint32_t(-4));     // (8, -6.75)
+  CHECK_EQ(d.fbc_r(GX_FBC_X3), 8u);
+  CHECK_EQ(d.fbc_r(GX_FBC_Y3), uint32_t(-6));
+  // 0.7f * 10 = 6.99999988: 28 bits keep it below 7, 24 bits make it 7
+  d.tec_w(GX_TEC_VDC_MATRIX, kFloat);
+  d.tec_w(data(20), fb(0.7f));
+  d.tec_w(data(22), 0);
+  d.tec_w(data(24), fb(1.0f));
+  d.tec_w(data(25), 0);
+  d.tec_w(GX_TEC_VDC_MATRIX, kInt);
+  d.tec_w(GX_TEC_IPOINTABSY, 3);
+  d.tec_w(GX_TEC_IPOINTABSX, 10);
+  CHECK_EQ(d.fbc_r(GX_FBC_X3), 7u);
+  CHECK_EQ(d.fbc_r(GX_FBC_Y3), 3u);
+  // a quad's corners are truncated from all 28 bits: x = 10 gives 6
+  const int qv[4][2] = {{10, 3}, {20, 3}, {20, 9}, {10, 9}};
+  for (auto& v : qv) {
+    d.tec_w(GX_TEC_IQUADABSY, uint32_t(v[1]));
+    d.tec_w(GX_TEC_IQUADABSX, uint32_t(v[0]));
+  }
+  std::vector<std::pair<uint32_t, uint32_t>> got;
+  const uint32_t xr[4] = {GX_FBC_X0, GX_FBC_X1, GX_FBC_X2, GX_FBC_X3};
+  const uint32_t yr[4] = {GX_FBC_Y0, GX_FBC_Y1, GX_FBC_Y2, GX_FBC_Y3};
+  for (int i = 0; i < 4; i++) got.push_back({d.fbc_r(xr[i]), d.fbc_r(yr[i])});
+  std::sort(got.begin(), got.end());
+  // 0.7f * 20 = 13.99999976
+  const std::vector<std::pair<uint32_t, uint32_t>> want = {{6, 3}, {6, 9}, {13, 3}, {13, 9}};
+  CHECK(got == want);
   CHECK_DRV(d.ok());
 }
 

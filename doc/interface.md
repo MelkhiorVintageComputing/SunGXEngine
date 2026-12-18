@@ -39,6 +39,7 @@ All synchronous to `clk_i`. `rst_i` is synchronous and active high.
 | `ldr_*` | LiteDRAM native user port, `MEM_DW` data bits: `cmd` (`valid`, `ready`, `we`, `last`, `addr` in bus words), `wdata` (`valid`, `ready`, `data`, `we` byte enables), `rdata` (`valid`, `ready`, `data`) | with `LITEDRAM = 1`; the other port's outputs are held at 0 (§4) |
 | `fb_base_i` | 32 bits, byte address | where VRAM offset 0 is on the VRAM port; must be a multiple of `MEM_DW/8` (the low bits are ignored) |
 | `ext_config_i`, `ext_vblank_i` | | used only with `HAS_SYS_REGS = 0`: FHC.CONFIG as the integrator's FHC holds it (RES picks the pitch), and a one-clock pulse per vertical blank (sets MISC.VBLANK_OCCURRED) |
+| `ext_line_i`, `ext_vds_i` | 11 and 32 bits | used only with `HAS_SYS_REGS = 0` on a single-chip GX: the scan-out's current line (0 at the end of the active area, as HCHSDVS.CVLINE) and the THC's Q_VDS, which TEC `0x09C` and `0x0C8` read (§7.5) |
 | `irq_o` | | HCMISC.INT & HCMISC.INTEN; level, cleared by writing INT = 1 |
 | `busy_o` | | something is queued or being drawn, from the clock after the access that queued it. Hold direct host accesses to VRAM while it is high (below) |
 | `bdisp_o` | | MISC.BDISP selects buffer 1 (on a single-chip GX, FHC.CONFIG bit 9) and `DBUF = 1` (0 otherwise): the scan-out shows the VRAM's upper half |
@@ -196,7 +197,12 @@ checked by `tb/cpp/ref_gx.cpp`, which is written from the spec.
 ## Direct VRAM access
 
 The host's own reads and writes of VRAM do not go through the engine: the
-integrator maps VRAM onto the same memory (PLAN D2). gx-spec 3.3 has software
+integrator maps VRAM onto the same memory (PLAN D2). With `DBUF = 1` and
+4 MiB on a single-chip GX, the integrator should also show the VRAM again at
+card `0xC00000` (VRAM + 4 MiB): Solaris maps 8 MiB of VRAM whenever the PROM
+says `dblbuf`, and XGL reaches buffer 0 at VRAM + 4 MiB and buffer 1 at
+VRAM + 6 MiB, which are then the VRAM's two halves, where the engine draws
+them (errata #28). gx-spec 3.3 has software
 wait for STATUS.BUSY = 0 before touching VRAM, but not all software does:
 OpenWindows writes VRAM right after FONT writes (errata #12), which works on
 the GX and in QEMU because a FONT row is drawn before the host can get there.
@@ -237,8 +243,8 @@ and sets CLIPCHECK.EXCEPTION; below the smallest it is zero.
 
 | TYPE | Write | Read |
 |---|---|---|
-| 0 INT | exact | rounded to nearest (ties away); saturates and sets EXCEPTION beyond 32 bits |
-| 1 FIXED | 16.16, exact | 16.16, the same rounding and saturation |
+| 0 INT | exact | the FLOAT value (24 bits) truncated toward zero; saturates and sets EXCEPTION beyond 32 bits |
+| 1 FIXED | 16.16, exact | 16.16, the same way |
 | 2 FLOAT | IEEE single; denormals are zero, infinities and NaNs saturate with EXCEPTION | rounded to 24 bits; beyond the single range `±0x7f7fffff` with EXCEPTION |
 | 4 INTERNAL0 | bits 31:0 of the register | bits 31:0 |
 | 5 INTERNAL1 | bits 35:32 from data bits 3:0, the rest kept | bits 35:32 in data bits 3:0 |
@@ -268,11 +274,14 @@ An X write to an indexed port runs, in order:
 4. **VDC** (VDC_EN or DIV): DATA08+a = v_a · VDC[2a] + VDC[2a + 1], for
    x, y and, if K = 1, z, where v is the divide's result, or DATA04+a.
 5. **Autoload** (MV.AUTOLOAD): z (if there is one), then y, then x, each
-   converted to INT as in 6.2, are written to the FBC's **absolute** port of
+   converted to INT, are written to the FBC's **absolute** port of
    the same object (`0x800 + 0x40·object + 4·axis`), with clip codes for
    FBC.CLIPCHECK: 0 inside, 1 LT, 2 GT, 3 both, all 0 when the clip check
    is off. The values come from the VDC when VDC_EN or DIV is set,
-   otherwise from DATA04-06 (z if J ≥ 2, y if J ≥ 1).
+   otherwise from DATA04-06 (z if J ≥ 2, y if J ≥ 1). The conversion
+   is 6.2's, except for a quad's corners, whose full 28 bits are
+   truncated toward zero: what XGL 3.1 draws on a real GX shows both
+   (errata #26).
 
 Host X and Y writes to the FBC's own indexed ports leave the FBC's clip
 codes alone; a host Z write sets the Z codes of the vertices it loads to 0.
@@ -310,7 +319,7 @@ DRAWSTATUS an exception (software draws the object).
 gx-spec 12.1 is the source, with the TurboGX and TurboGX+ PROMs (their traces
 on QEMU's SPARCstation 5 play back: `trace_tgx`, `trace_tgxplus`,
 `trace_tgxplus_test`) and sundiag's `dbuf.c`. Everything else is as on the
-two-chip GX. Choices are in `doc/errata.md` #22-#25.
+two-chip GX. Choices are in `doc/errata.md` #22-#25, #27 and #28.
 
 ### 7.1 THC
 
@@ -368,3 +377,17 @@ The ALT block (the TurboGX's ICS1562 pixel-clock synthesiser, card
 them, or ignores them as the trace replay does. FBC rev 5's "no VRAM access
 while busy" (gx-spec 11) is a host rule the engine does not need: direct VRAM
 access is the integrator's, ordered by `busy_o` at every revision.
+
+### 7.5 THC values in the TEC page
+
+XGL maps only the FBC and TEC pages, and on a single-chip GX reads two THC
+values there to flip buffers when the scan is outside its window (errata
+#27). Reads only; writes there change nothing.
+
+| TEC offset | | |
+|---|---|---|
+| `0x09C` | LINECOUNT | the current line, 0 at the end of the active area (HCHSDVS.CVLINE's count); `ext_line_i` with `HAS_SYS_REGS = 0` |
+| `0x0C8` | VDS | THC Q_VDS, all 32 bits; `ext_vds_i` with `HAS_SYS_REGS = 0` |
+
+XGL's header also names `0x098` HCMISC; nothing uses it, and it reads 0
+(as on a two-chip GX, where all three read 0).

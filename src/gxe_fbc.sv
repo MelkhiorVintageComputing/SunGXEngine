@@ -67,6 +67,8 @@ module gxe_fbc #(
 
     input  logic [31:0]                config_i,    // FHC.CONFIG (FBC+0 alias, RES)
     input  logic                       vblank_i,    // one clock at each vertical blank
+    input  logic [10:0]                line_i,      // SC: the current line (TEC LINECOUNT)
+    input  logic [31:0]                vds_i,       // SC: THC Q_VDS (TEC VDS)
 
     // to the engine
     output logic                       cmd_valid_o,
@@ -369,6 +371,8 @@ module gxe_fbc #(
   wire [11:0] off   = {wbs_adr_i[9:0], 2'b00};
   wire        full_word = wbs_sel_i == 4'hf;
   wire        settled = settle_q == '0;
+  // SC: THC state the TEC page shows for reading (errata #27)
+  wire        tec_thc = SC && tec && (off == gxe_pkg::TEC_LINECOUNT || off == gxe_pkg::TEC_VDS);
 
   // ---- the TEC transform pipeline (HAS_TEC_XFORM) ------------------------------
   logic        tec_busy, tec_rvalid, tec_exc, al_valid;
@@ -379,7 +383,7 @@ module gxe_fbc #(
   // Every access waits while the TEC computes, but for the read that waits
   // for its own value.
   wire tec_hold = HAS_TEC_XFORM && tec_busy && !tec_rpend_q;
-  wire tec_go   = HAS_TEC_XFORM && req && tec && !tec_hold &&
+  wire tec_go   = HAS_TEC_XFORM && req && tec && !tec_thc && !tec_hold &&
                   (wbs_we_i ? full_word : !tec_rpend_q);
   generate
     if (HAS_TEC_XFORM) begin : g_tec
@@ -440,7 +444,9 @@ module gxe_fbc #(
   always_comb begin
     rd_val = '0;
     if (tec) begin
-      if (HAS_TEC) begin
+      if (tec_thc) begin
+        rd_val = off == gxe_pkg::TEC_LINECOUNT ? {21'd0, line_i} : vds_i;
+      end else if (HAS_TEC) begin
         if (off == gxe_pkg::TEC_MV_MATRIX)       rd_val = tec_mv_q;
         else if (off == gxe_pkg::TEC_CLIPCHECK)  rd_val = tec_clip_q;
         else if (off == gxe_pkg::TEC_VDC_MATRIX) rd_val = tec_vdc_q;
@@ -720,7 +726,7 @@ module gxe_fbc #(
             wait_q <= wait_q + 1'b1;
           end
         end
-      end else if (HAS_TEC_XFORM && tec) begin
+      end else if (HAS_TEC_XFORM && tec && !tec_thc) begin
         // the TEC converts the value (or answers the next clock)
         if (tec_rpend_q && tec_rvalid) begin
           ack_q <= 1'b1;

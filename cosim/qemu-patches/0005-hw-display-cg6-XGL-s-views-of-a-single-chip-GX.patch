@@ -1,0 +1,86 @@
+From 2863e4f90b13c736b9ddd7d947ca44113c931a65 Mon Sep 17 00:00:00 2001
+From: SunGXEngine <build@localhost>
+Date: Fri, 18 Dec 2026 17:43:17 +0100
+Subject: [PATCH] hw/display/cg6: XGL's views of a single-chip GX
+
+Solaris 2.4's XGL 3.1 maps the FBC and TEC pages and the VRAM (DGA), and
+uses three things there that QEMU's GX lacked (XGL's own sources, in the
+Solaris 2.4 DDK, name them):
+
+- On a single-chip GX, the TEC page shows two THC values: the current line
+  at 0x09c and Q_VDS at 0x0c8.  XGL waits for the scan to leave its window
+  before it flips buffers.  They are answered from QEMU's THC, also when
+  the SunGXEngine RTL is the FBC/TEC.
+- With 4 MiB the PROM offers two buffers ("dblbuf"), the kernel maps 8 MiB
+  of VRAM, and XGL reaches buffer 0 at +4 MiB and buffer 1 at +6 MiB.  The
+  VRAM's two halves are aliased there, as the SunGXEngine places the
+  buffers with DBUF = 1.  Before, XGL's first double-buffered access went
+  past the VRAM and Solaris rebooted.
+---
+ hw/display/cg6.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/hw/display/cg6.c b/hw/display/cg6.c
+index 9e2efd02a3..7b7a79c4b6 100644
+--- a/hw/display/cg6.c
++++ b/hw/display/cg6.c
+@@ -94,6 +94,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(CG6State, CG6)
+ #define THC_Q_HDS       0x0a8
+ #define THC_Q_HDE       0x0b0
+ #define THC_Q_VDS       0x0c8
++#define TEC_LINECOUNT   0x09c           /* single-chip, in the TEC page */
++#define TEC_VDS         0x0c8
+ #define THC_Q_VDE       0x0cc
+ #define THC_HCHS        0x800
+ #define THC_HCHSDVS     0x804
+@@ -217,6 +219,7 @@ struct CG6State {
+     MemoryRegion rom;
+     MemoryRegion fbc_mem;
+     MemoryRegion vram_mem;
++    MemoryRegion vram_bufs;     /* 4 MiB: the buffers' view at +4 MiB */
+     MemoryRegion dhc_mem;
+     MemoryRegion alt_mem;
+ 
+@@ -1473,6 +1476,20 @@ static uint64_t cg6_fbc_read(void *opaque, hwaddr addr, unsigned size)
+     hwaddr reg = addr & ~3;
+     uint32_t val = 0;
+ 
++    /*
++     * A single-chip GX shows the current line and Q_VDS in the TEC page, for
++     * DGA clients such as XGL, which flips buffers when the scan is outside
++     * its window (XGL 3.1's GxRegs.h).  They are the THC's, so QEMU's even
++     * when the RTL is the FBC/TEC.
++     */
++    if (cg6_single_chip(s) &&
++        (reg == 0x1000 + TEC_LINECOUNT || reg == 0x1000 + TEC_VDS)) {
++        val = reg == 0x1000 + TEC_LINECOUNT ? cg6_line()
++                                            : s->thc_ext[(THC_Q_VDS - THC_EXT) / 4];
++        trace_cg6_read("fbc", addr, val, size);
++        return extract32(val, 8 * (4 - size - (addr & 3)), 8 * size);
++    }
++
+     if (gxe_on()) {
+         return gxe_fbc_read(s, addr, size);
+     }
+@@ -1795,6 +1812,18 @@ static void cg6_realize(DeviceState *dev, Error **errp)
+     memory_region_set_log(&s->vram_mem, true, DIRTY_MEMORY_VGA);
+     memory_region_add_subregion(&s->card, CG6_VRAM_OFFSET, &s->vram_mem);
+     s->vram = memory_region_get_ram_ptr(&s->vram_mem);
++    /*
++     * With 4 MiB the PROM offers two buffers (dblbuf), the kernel maps
++     * 8 MiB, and XGL reaches buffer 0 at +4 MiB and buffer 1 at +6 MiB of
++     * the VRAM window (XGL 3.1's DpMgrGx.h).  Here the two are the VRAM's
++     * halves, as in the SunGXEngine with DBUF = 1.
++     */
++    if (s->vram_mib == 4) {
++        memory_region_init_alias(&s->vram_bufs, obj, "cg6.vram-buffers",
++                                 &s->vram_mem, 0, 4 * MiB);
++        memory_region_add_subregion(&s->card, CG6_VRAM_OFFSET + 4 * MiB,
++                                    &s->vram_bufs);
++    }
+ 
+     sysbus_init_mmio(sbd, &s->card);
+     sysbus_init_irq(sbd, &s->irq);
+-- 
+2.47.3
+

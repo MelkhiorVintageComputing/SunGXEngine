@@ -20,6 +20,11 @@
 
 namespace rtb {
 
+// Single-chip TEC offsets gx-spec does not list; XGL 3.1's GxRegs.h names
+// them, for its DGA mapping of the FBC and TEC pages (errata #27).
+constexpr uint32_t GX_TEC_LINECOUNT = 0x09c;   // the current line
+constexpr uint32_t GX_TEC_VDS = 0x0c8;         // THC Q_VDS
+
 class RefGx;
 
 class GxDriver {

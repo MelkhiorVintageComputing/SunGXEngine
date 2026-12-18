@@ -237,7 +237,9 @@ module gxe_tec (
         we = 1'b1; wa = 6'd8 + 6'(ax_q); wd = res_q;
       end
       T_P_AL: begin
-        f_start = 1'b1; f_op = OP_COUT; f_type = 2'd0; f_a = rfa;
+        // a quad's corners from all 28 bits, the other objects' as INT reads
+        // (errata #26)
+        f_start = 1'b1; f_op = OP_COUT; f_type = obj_q == 3'd3 ? 2'd3 : 2'd0; f_a = rfa;
       end
       T_C_ELEM: begin
         f_start = 1'b1; f_op = OP_MUL;

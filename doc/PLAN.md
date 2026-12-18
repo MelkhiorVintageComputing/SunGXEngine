@@ -527,6 +527,18 @@ as they are with 8 MiB (`VRAM_LOG2 = 23`, the most an SBus GX's map holds).
 `make ooc OOC_CFGS=xc7a100tfgg676-1:64:23:1:1 OOC_EXTRA="FBC_REV=4'd11"`:
 113.9 MHz, 9,730 LUTs. `test-all` has two 8 MiB configurations.
 
+Solaris 2.4 (`doc/solaris.md`), installed on the same SPARCstation 5
+(`cosim/setup-sol24.sh`): the console and OpenWindows 3.4 use the FBC alone,
+but XGL 3.1 drives the TEC through DGA, and the DDK's test suite for it,
+denizen (`cosim/setup-denizen.sh`), checks against images taken on a real
+cg6. Its 611 tests found three things gx-spec does not say: how the TEC
+converts to integers (truncation, errata #26), the THC's line count and
+VDS in the TEC page (errata #27), and where XGL expects the two buffers in
+an 8 MiB view (errata #28, `qemu-patches/0005`). With them 605 pass; the
+six left are in `doc/solaris.md`. `make ooc OOC_EXTRA="HAS_TEC_XFORM=1'b1"`:
+XC7A100T, 64 bits, 4 MiB, 112.6 MHz, 11,367 LUTs; XC7A35T, 128 bits, no sys
+regs, 111.5 MHz, 11,854 LUTs. `test-all`: 24 configurations × 89 tests.
+
 ## 9. Risks
 
 - **Line and polygon edges** are not fully specified (§14.2). Mitigation:

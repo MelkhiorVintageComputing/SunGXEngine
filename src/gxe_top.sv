@@ -89,6 +89,8 @@ module gxe_top #(
     input  logic [31:0]                   fb_base_i,
     input  logic [31:0]                   ext_config_i,
     input  logic                          ext_vblank_i,
+    input  logic [10:0]                   ext_line_i,  // single-chip: the current line
+    input  logic [31:0]                   ext_vds_i,   // single-chip: THC Q_VDS
 
     output logic                          irq_o,
     output logic                          busy_o,
@@ -117,6 +119,8 @@ module gxe_top #(
   logic [31:0] config_w;
   logic        vblank_w;
   logic        flip_w;
+  logic [10:0] line_w;
+  logic [31:0] vds_w;
 
   // ---- system blocks --------------------------------------------------------------
   if (HAS_SYS_REGS) begin : g_sys
@@ -129,11 +133,12 @@ module gxe_top #(
         .wbs_sel_i(wbs_sys_sel_i), .wbs_adr_i(wbs_sys_adr_i), .wbs_dat_i(wbs_sys_dat_i),
         .wbs_dat_o(wbs_sys_dat_o), .wbs_ack_o(wbs_sys_ack_o), .wbs_err_o(wbs_sys_err_o),
         .config_o(config_w), .flip_i(flip_w), .vblank_o(vblank_w), .vsync_o(vsync_o), .irq_o(irq_o),
+        .line_o(line_w), .vds_o(vds_w),
         .vid_we_o(vid_we_o), .vid_sel_o(vid_sel_o), .vid_idx_o(vid_idx_o),
         .vid_data_o(vid_data_o), .dac_ctrl_o(dac_ctrl_o), .cursor_xy_o(cursor_xy_o),
         .hcmisc_o(hcmisc_o), .timing_o(timing_o), .qtiming_o(qtiming_o));
     /* verilator lint_off UNUSEDSIGNAL */
-    wire unused_ext = ^{ext_config_i, ext_vblank_i};
+    wire unused_ext = ^{ext_config_i, ext_vblank_i, ext_line_i, ext_vds_i};
     /* verilator lint_on UNUSEDSIGNAL */
   end else begin : g_nosys
     logic ack_q;
@@ -143,6 +148,8 @@ module gxe_top #(
     assign wbs_sys_err_o = 1'b0;
     assign config_w    = ext_config_i;
     assign vblank_w    = ext_vblank_i;
+    assign line_w      = ext_line_i;
+    assign vds_w       = ext_vds_i;
     assign vsync_o     = 1'b0;
     assign irq_o       = 1'b0;
     assign vid_we_o    = 1'b0;
@@ -176,7 +183,7 @@ module gxe_top #(
       .wbs_sel_i(wbs_fbc_sel_i), .wbs_adr_i(wbs_fbc_adr_i), .wbs_dat_i(wbs_fbc_dat_i),
       .wbs_dat_o(wbs_fbc_dat_o), .wbs_ack_o(wbs_fbc_ack_o), .wbs_err_o(wbs_fbc_err_o),
       .wbs_rty_o(wbs_fbc_rty_o),
-      .config_i(config_w), .vblank_i(vblank_w),
+      .config_i(config_w), .vblank_i(vblank_w), .line_i(line_w), .vds_i(vds_w),
       .cmd_valid_o(cmd_valid), .cmd_o(cmd), .cmd_pop_i(cmd_pop),
       .attr_o(attr), .attr_pop_i(attr_pop),
       .eng_busy_i(eng_busy), .eng_pick_i(eng_pick),

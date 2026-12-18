@@ -164,6 +164,64 @@ TEST(reg_sc_timing) {
   CHECK_DRV(d.ok());
 }
 
+// The TEC page shows two THC values on a single-chip GX, for XGL, which maps
+// only the FBC and TEC pages and flips buffers when the scan is outside its
+// window: LINECOUNT (0x09C), the current line, and VDS (0x0C8), Q_VDS.  A
+// two-chip GX reads 0 there (errata #27).
+TEST(reg_sc_tec_linecount) {
+  GxDriver& d = env.drv();
+  if (!env.single_chip()) {
+    CHECK_EQ(d.tec_r(GX_TEC_LINECOUNT), 0u);
+    CHECK_EQ(d.tec_r(GX_TEC_VDS), 0u);
+    note("two-chip GX: TEC 0x09C and 0x0C8 read 0");
+    CHECK_DRV(d.ok());
+    return;
+  }
+  if (!env.has_sys()) {
+    // from the integrator's THC
+    env.dut()->dut_ext_line_i = 517;
+    env.dut()->dut_ext_vds_i = 0x24;
+    CHECK_EQ(d.tec_r(GX_TEC_LINECOUNT), 517u);
+    CHECK_EQ(d.tec_r(GX_TEC_VDS), 0x24u);
+    env.dut()->dut_ext_line_i = 3;
+    CHECK_EQ(d.tec_r(GX_TEC_LINECOUNT), 3u);
+    env.dut()->dut_ext_line_i = 0;
+    env.dut()->dut_ext_vds_i = 0;
+    CHECK_DRV(d.ok());
+    return;
+  }
+  CHECK_EQ(d.tec_r(GX_TEC_VDS), 0x24u);   // the reset timing
+  tiny_timing(d);
+  CHECK_EQ(d.tec_r(GX_TEC_VDS), 4u);
+  d.thc_w(GX_THC_Q_VDS, 0x12345678u);     // all 32 bits, as stored
+  CHECK_EQ(d.tec_r(GX_TEC_VDS), 0x12345678u);
+  d.thc_w(GX_THC_Q_VDS, 4);
+  // the line restarts at 0 with each vertical blank, counts to Q_VDE, and is
+  // HCHSDVS.CVLINE's
+  CHECK(next_vblank(env) > 0);
+  CHECK(next_vblank(env) > 0);
+  CHECK(d.tec_r(GX_TEC_LINECOUNT) <= 1u);
+  bool seen[12] = {};
+  int bad = 0, apart = 0;
+  for (int i = 0; i < 300; i++) {
+    const uint32_t l = d.tec_r(GX_TEC_LINECOUNT);
+    if (l > 11) bad++;
+    else seen[l] = true;
+    const uint32_t c = d.thc_r(GX_THC_HCHSDVS) & 0x7ffu;
+    if ((c + 12 - l) % 12 > 1) apart++;     // a read later: the same line or the next
+  }
+  int n = 0;
+  for (bool b : seen) n += b;
+  note(std::to_string(n) + " of 12 lines seen");
+  CHECK_EQ(bad, 0);
+  CHECK_EQ(n, 12);
+  CHECK_EQ(apart, 0);
+  // writes there change nothing
+  d.tec_w(GX_TEC_VDS, 99);
+  CHECK_EQ(d.tec_r(GX_TEC_VDS), 4u);
+  CHECK_DRV(d.ok());
+}
+
 // MISC's single-chip buffer fields, read back through the mirror.
 TEST(reg_sc_misc) {
   if (!env.single_chip()) {

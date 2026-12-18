@@ -71,6 +71,11 @@ class GXEngine(Module):
         self.config = Signal(32, reset=config if config is not None else fhc_config(hres, fbid, fbc_rev))
         # one clock per vertical blank: sets MISC.VBLANK_OCCURRED
         self.vblank = Signal()
+        # fbc_rev >= 5: the scan-out's current line (0 at the end of the
+        # active area, as THC HCHSDVS.CVLINE) and THC Q_VDS, which the TEC
+        # page shows to DGA clients (XGL flips by them)
+        self.line = Signal(11)
+        self.vds = Signal(32)
         self.busy = Signal()
         # dbuf: the VRAM is two buffers, buffer 1 in its upper half; bdisp is
         # 1 while software wants buffer 1 displayed (MISC.BDISP, or on a
@@ -136,6 +141,7 @@ class GXEngine(Module):
             **port_pins,
 
             i_fb_base_i=Constant(fb_base, 32), i_ext_config_i=self.config, i_ext_vblank_i=self.vblank,
+            i_ext_line_i=self.line, i_ext_vds_i=self.vds,
             o_irq_o=Signal(), o_busy_o=self.busy, o_bdisp_o=self.bdisp, o_flip_o=self.flip,
             o_vblank_o=Signal(), o_vsync_o=Signal(),
             o_vid_we_o=Signal(), o_vid_sel_o=Signal(2), o_vid_idx_o=Signal(8),
@@ -173,3 +179,5 @@ class GXEAccel(Module):
         self.bus = gxe.bus
         self.busy = gxe.busy
         self.vblank = gxe.vblank
+        self.line = gxe.line
+        self.vds = gxe.vds

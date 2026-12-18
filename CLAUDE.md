@@ -54,6 +54,8 @@ make ooc                   # Vivado out of context, place and route: Fmax and ar
 make cosim                 # QEMU with the RTL as its FBC vs QEMU's own (cosim/README.md)
 cosim/setup-sunos.sh; cosim/run-cosim.py sunos sunview   # SunOS 4.1.1 and SunView
 cosim/setup-ss5.sh; make -C cosim/rtl FBC_REV=11 VRAM_LOG2=22; cosim/run-cosim.py ss5-cg6test ss5-openwin   # SS-5, TurboGX+, SunOS 4.1.4
+cosim/setup-sol24.sh; cosim/setup-denizen.sh; cosim/run-cosim.py sol24-console sol24-openwin   # Solaris 2.4 (doc/solaris.md)
+make -C cosim/rtl FBC_REV=11 VRAM_LOG2=22 HAS_TEC_XFORM=1 DBUF=1; cosim/run-cosim.py --denizen ALL sol24-denizen   # XGL's test suite, hours
 make -C cosim/fcode MODE=1920x1080x60; cosim/run-cosim.py --rom work/fcode/gx-1920x1080x60-4M.bin ss5-openwin   # our FCode PROM (toke), any mode
                            # 8 MiB: cosim/rtl VRAM_LOG2=23, cosim/fcode VMSIZE=8, run-cosim.py --vram 8
 ```
@@ -80,6 +82,8 @@ The traces carry Sun's PROM font and stay in `work/`, uncommitted.
 - `src/gxe_top.sv`.
 - `litex/gxe.py`: LiteX wrappers; `litex/probe.py`: the M1b probe SoC.
   `doc/porting.md`: SBusFPGA and Sun-3_FPGA recipes.
+- `doc/solaris.md`: Solaris 2.4, what its SDK and DDK hold for the GX, XGL and
+  its test suite (denizen).
 - `tb/sv/tb_top.sv`: wiring, plus the `layout_vals` export, in the same order as
   `tb/cpp/tests/layout_names.inc`.
 - `tb/cpp/ref_gx.*`: the reference model, written from gx-spec. Never derive

@@ -45,6 +45,10 @@ uint32_t GxDriver::fbc_r(uint32_t off) {
   if (mirror_) {
     uint32_t e = mirror_->read(off);
     uint32_t mask = is_status(off) ? ~timing(v) : ~0u;
+    // A single-chip GX's TEC LINECOUNT and VDS are the THC's (errata #27),
+    // which the model does not hold: the tests check them themselves.
+    if (mirror_->single_chip && (off == 0x1000 + GX_TEC_LINECOUNT || off == 0x1000 + GX_TEC_VDS))
+      mask = 0;
     // A refusal for FULL alone is retried by the caller; the model is never
     // full, and has issued the command already.
     bool full_refusal = (off == GX_FBC_DRAWSTATUS || off == GX_FBC_BLITSTATUS) &&

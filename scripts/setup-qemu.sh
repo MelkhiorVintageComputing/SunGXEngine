@@ -65,7 +65,7 @@ if [ ! -f build.ninja ] || ! grep -q 'sparc-softmmu' config-host.mak 2>/dev/null
         --enable-trace-backends=log ${QEMU_EXTRA_CONFIG:-}
 fi
 echo "=== Building (-j$JOBS)"
-ninja -j"$JOBS" qemu-system-m68k qemu-system-sparc
+ninja -j"$JOBS" qemu-system-m68k qemu-system-sparc qemu-img
 
 echo "=== PROM 3.0.1 (the only one with cg6 support) into $WORK/roms"
 mkdir -p "$WORK/roms"

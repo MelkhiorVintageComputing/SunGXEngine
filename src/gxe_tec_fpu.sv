@@ -17,14 +17,16 @@
 //        dropped exact, as guard, round and sticky bits would)
 //   DIV  M = floor(Ma * 2^30 / Mb) << 27 (restoring, 31 clocks),  E = Ea - Eb + 127
 //   CIN  int / 16.16: M = |w| << 26, E = 158 / 142; float: repacked
-// COUT converts to the host's int, 16.16 or float.
+// COUT converts to the host's float, the significand rounded to 24 bits, or
+// to int or 16.16: that float truncated toward zero; or (type 3, a quad's
+// autoloaded corners) the 28-bit value truncated toward zero (errata #26).
 
 module gxe_tec_fpu (
     input  logic        clk_i,
     input  logic        rst_i,
     input  logic        start_i,
     input  logic [2:0]  op_i,      // OP_*
-    input  logic [1:0]  type_i,    // CIN / COUT: 0 int, 1 16.16, 2 float
+    input  logic [1:0]  type_i,    // CIN / COUT: 0 int, 1 16.16, 2 float; COUT: 3 int from 28 bits
     input  logic [35:0] a_i,
     input  logic [35:0] b_i,
     input  logic [31:0] w_i,       // CIN: the host's word
@@ -104,32 +106,36 @@ module gxe_tec_fpu (
     sticky = |(my_q & mask);
   end
 
-  // COUT, int and 16.16: |a| << sh rounded, sh = Ea - 154 (+16)
-  logic [31:0] co_mag;
-  logic        co_ovf;
-  always_comb begin
-    logic [5:0] r;
-    co_mag = '0;
-    co_ovf = 1'b0;
-    r = 6'(-sh_q);
-    if (sh_q > 10'sd4) begin
-      co_ovf = 1'b1;
-    end else if (sh_q == 10'sd4) begin
-      co_mag = 32'h8000_0000;
-      co_ovf = !(sa && a_q[26:0] == '0);
-    end else if (sh_q >= 10'sd0) begin
-      co_mag = 32'(ma) << sh_q[1:0];
-    end else if (sh_q > -10'sd29) begin
-      co_mag = 32'(ma >> r) + 32'(ma[5'(r - 6'd1)]);
-    end
-  end
-
   // COUT, float: the significand rounded to 24 bits
   wire [24:0] f_sig = {1'b0, ma[27:4]} + 25'(ma[3]);   // bit 23: the hidden 1
   /* verilator lint_off UNUSEDSIGNAL */
   wire        f_hidden = f_sig[23];
   /* verilator lint_on UNUSEDSIGNAL */
   wire [8:0]  f_e   = {1'b0, ea} + 9'(f_sig[24]);
+
+  // COUT, int and 16.16: the significand rounded to 24 bits as for float (type
+  // 3: kept), then |a| << sh truncated toward zero, sh = Ea - 154 (+16)
+  // (errata #26)
+  wire [28:0]  co_m = type_q == 2'd3 ? {1'b0, ma} : {f_sig, 4'd0};
+  logic [31:0] co_mag;
+  logic        co_ovf;
+  always_comb begin
+    logic [5:0]  r;
+    logic [35:0] wide;
+    co_mag = '0;
+    co_ovf = 1'b0;
+    r = 6'(-sh_q);
+    wide = '0;
+    if (sh_q > 10'sd4) begin
+      co_ovf = 1'b1;
+    end else if (sh_q >= 10'sd0) begin
+      wide   = 36'(co_m) << sh_q[2:0];
+      co_mag = wide[31:0];
+      co_ovf = wide[35:32] != '0 || (wide[31] && !(sa && wide[30:0] == '0));
+    end else if (sh_q > -10'sd29) begin
+      co_mag = 32'(co_m >> r);
+    end
+  end
 
   always_ff @(posedge clk_i) begin
     done_o <= 1'b0;

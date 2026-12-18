@@ -6,7 +6,7 @@
 #
 #   ss5-console.py [-t SECONDS] [-u REGEX] [-m MEM] [--gx] [--nvram FILE]
 #                  [--save PREFIX] [--ctl FIFO] [--echo] [--port ttyb]
-#                  LOG STEP... [-- QEMU ARGS]
+#                  [--disk IMG]... [--tftp DIR] LOG STEP... [-- QEMU ARGS]
 #
 # Each STEP is "REGEX=>TEXT": wait until REGEX appears in the console output
 # after the previous step's match, then type TEXT and a carriage return.
@@ -14,6 +14,8 @@
 # ok prompt); "^kbd TEXT" types TEXT and Return on the Sun keyboard, through
 # QMP (OBP reads the keyboard when it finds one, even with output on ttya);
 # "^qmp {JSON}" runs a QMP command ({"execute": ..., "arguments": ...}).
+# "^raw TEXT" types TEXT with no carriage return (\x escapes allowed, e.g.
+# "^raw \x04" for ^D); "^sleep N" waits N seconds.
 # "^quiet N" waits until the GX's VRAM has not changed for N seconds (it is
 # read once a second through QMP).  An empty REGEX sends at once (after a
 # ^qmp or ^quiet step, which print nothing).
@@ -27,6 +29,10 @@
 #
 # The port driven is ttya (or --port ttyb), on a telnet-mode socket so a
 # BREAK can be sent.  --gx puts a TurboGX+ (its PROM, 4 MiB) in SBus slot 3.
+# The first --disk is SCSI target 3 (OBP "disk"), the next ones targets 1,
+# 2 and 0 ("disk1", "disk2", "disk0"); qcow2 if the name says so, else raw.
+# --tftp DIR serves DIR on QEMU's user network (in the guest, from
+# 10.0.2.2).  ^raw, ^sleep and --disk are as in SunLEOEngine's sol-console.py.
 #
 # QEMU's NVRAM is not in OBP's format, so without --nvram OBP starts from its
 # defaults every time (auto-boot from the network, diag-switch on, input
@@ -37,11 +43,13 @@
 # loads one cosim/setup-ss5.sh saved, with the console on ttya.
 
 import argparse
+import codecs
 import hashlib
 import json
 import os
 import re
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -54,6 +62,7 @@ SPARC = os.path.join(ROOT, "work/qemu/build/qemu-system-sparc")
 PROM = os.path.join(ROOT, "Inputs/OS/ss5.bin")
 GX_ROM = os.path.join(ROOT, "Inputs/OS/SUNW,501-2253.bin")
 GX_VRAM = 0x50800000                             # slot 3, as scripts/qemu-trace.py
+DISK_TARGETS = (3, 1, 2, 0)                      # --disk: SCSI targets, in order
 
 IAC, BRK = 0xFF, 0xF3
 
@@ -84,7 +93,14 @@ def strip_telnet(data, state):
     return bytes(out)
 
 
+def _stop(signum, frame):
+    sys.exit(128 + signum)
+
+
 def main():
+    # Terminated, still stop QEMU (the finally below)
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGHUP, _stop)
     ap = argparse.ArgumentParser()
     ap.add_argument("-t", type=float, default=600, help="timeout for the whole run, s")
     ap.add_argument("-u", default=None, help="after the steps, wait for this")
@@ -102,6 +118,8 @@ def main():
     ap.add_argument("--port", default="ttya", choices=["ttya", "ttyb"])
     ap.add_argument("--save", default=None, metavar="PREFIX",
                     help="at the end, the GX's VRAM and screen into PREFIX.vram and .ppm")
+    ap.add_argument("--disk", action="append", default=[], help="a disk image (raw or qcow2)")
+    ap.add_argument("--tftp", default=None, help="a directory served by TFTP on 10.0.2.2")
     ap.add_argument("log")
     ap.add_argument("steps", nargs="*")
     argv = sys.argv[1:]
@@ -139,6 +157,13 @@ def main():
                 "-global", f"cg6.vram-size={a.vram}", "-global", "cg6.fhc-id=0x60B00000"]
     else:
         cmd += ["-vga", "none"]
+    if len(a.disk) > len(DISK_TARGETS):
+        ap.error("too many disks")
+    for img, unit in zip(a.disk, DISK_TARGETS):
+        fmt = "qcow2" if img.endswith(".qcow2") else "raw"
+        cmd += ["-drive", f"file={img},if=scsi,bus=0,unit={unit},format={fmt}"]
+    if a.tftp:
+        cmd += ["-nic", f"user,model=lance,tftp={os.path.abspath(a.tftp)}"]
     cmd += extra
     q = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
     s = None
@@ -188,6 +213,11 @@ def main():
                     pos = m.end()
                     if text == "^break":
                         s.sendall(bytes([IAC, BRK]))
+                    elif text.startswith("^raw "):
+                        raw = codecs.decode(text[5:], "unicode_escape").encode("latin-1")
+                        s.sendall(raw.replace(b"\xff", b"\xff\xff"))
+                    elif text.startswith("^sleep "):
+                        time.sleep(float(text[7:]))
                     elif text.startswith("^quiet "):
                         if qmp is None:
                             qmp = qemu_trace.Qmp(qmp_path)

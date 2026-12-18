@@ -76,7 +76,7 @@ for MISC.VBLANK_OCCURRED), and the integrator's existing blocks own the rest.
 
 **Variant.** The baseline is the two-chip GX, FHC REV 2 (FBC2), FBID `0x60`,
 1 MiB, 1152×900: it is what `qemu-sun3` models and what the Sun-3/60 PROM 3.0.1
-and SunOS 4.1.1 drive. FBID, REV, the THC REV, the VRAM size (1, 2 or 4 MiB)
+and SunOS 4.1.1 drive. FBID, REV, the THC REV, the VRAM size (1, 2, 4 or 8 MiB)
 and the set of pitches are parameters. Single-chip (LSC, TGX) additions came
 late (M12, `FBC_REV` ≥ 5).
 
@@ -92,7 +92,12 @@ late (M12, `FBC_REV` ≥ 5).
              └──► video state out (palette, cursor, timing) or gxe_scanout (D1)
 ```
 
-Modules (prefix `gxe_`):
+Modules (prefix `gxe_`), as planned. As built, the blocks are grouped
+differently: `gxe_fbc` is the slave, register file, classifier and queues
+(`gxe_regs` and `gxe_fbc_front`); `gxe_engine` draws (`gxe_raster` and
+`gxe_pixel`), with `gxe_edge` walking quad edges; `gxe_sys` is DAC, FHC,
+THC and timing; `gxe_tec` and `gxe_tec_fpu` the TEC transforms (M11). See
+CLAUDE.md's layout.
 
 - **`gxe_pkg`**: offsets, field positions and enums, hand-written from
   `gx-registers.yaml`, checked by the layout tests (never `import`ed: always
@@ -135,9 +140,7 @@ Modules (prefix `gxe_`):
   BLIT has a funnel shifter for unaligned source and destination.
 - **`gxe_wbm` / `gxe_litedram`**: the memory port behind a small "run of
   consecutive words" interface, so the two are interchangeable (as in
-  RD5480 M12). Wishbone B4 classic with incrementing bursts (CTI/BTE)
-  or pipelined: decision at M2, after checking what the downstream
-  interconnects accept.
+  RD5480 M12). Wishbone B4 classic with incrementing bursts (D5).
 - **`gxe_thc_timing`**: a counter from the THC registers. It produces vsync,
   vblank, the current line (HCHSDVS.CVLINE) and the interrupt. It must run even
   with no display attached, because PROM 3.0.1 polls HCMISC.VSYNC with no
@@ -152,23 +155,22 @@ optional scan-out (D1), with its own CDC.
 the RTL uses no vendor primitives. RAMs are inferred, with simple one-write-port
 patterns that both Vivado and Quartus map.
 
-## 4. Interface contract (to be written in full as `doc/interface.md` in M0)
+## 4. Interface contract
 
-> Superseded in detail by `doc/interface.md` (written in M0): parameter
-> names there are authoritative (`VRAM_LOG2`, `CQ_DEPTH`/`AQ_DEPTH`, `HAS_POLY`),
-> and the identity defaults to FBC_REV 1 like QEMU (`doc/errata.md` #1).
+`doc/interface.md` is the contract, and authoritative where this summary
+leaves something out.
 
 ### 4.1 Parameters
 
 | Parameter | Values | Meaning |
 |---|---|---|
 | `MEM_DW` | 64, 128 | framebuffer bus width |
-| `MEM_PORT` | `WB`, `LITEDRAM` | framebuffer port (LiteDRAM from M9) |
-| `VRAM_SIZE_LOG2` | 20, 21, 22 | 1, 2, 4 MiB (GX, -, GX+/TurboGX+) |
-| `FBID`, `FBC_REV`, `THC_REV` | default `0x60`, 2, (as the P4 GX) | identity seen by software |
+| `LITEDRAM` | 0, 1 | framebuffer port: Wishbone master, or LiteDRAM native port (M9) |
+| `VRAM_LOG2` | 20-23 | 1, 2, 4, 8 MiB (GX; GX+ and TurboGX+ 4; 8 fills an SBus GX's map) |
+| `FBID`, `FBC_REV`, `THC_REV` | default `0x60`, 1, 1 | identity seen by software, as QEMU's (errata #1); `FBC_REV` ≥ 5 is a single-chip GX (M12) |
 | `HAS_SYS_REGS` | 0/1 | include `wbs_sys` (DAC, FHC, THC, timing); 0 for SBusFPGA, which keeps its `cg6_fb` |
-| `WQ_DEPTH`, `CQ_DEPTH` | sized in M8 | write queue and command queue depths (§4.4) |
-| `HAS_TEC_XFORM`, `HAS_HRMONO`, `HAS_DBLBUF`, `HAS_SCANOUT` | 0/1 | optional features; when absent, software sees the exception a real board would give, or the register merely stores |
+| `CQ_DEPTH`, `AQ_DEPTH` | 16, 16 (M8, §9) | command and attribute-set queue depths (§4.4) |
+| `HAS_POLY`, `DBUF`, `HAS_TEC_XFORM`, `RTY_CLKS` | | optional features: the rasteriser (M6), double buffering (M10), the TEC transforms (M11), bounded slave waits (errata #8). When absent, software sees the exception a real board would give, or the register merely stores |
 
 ### 4.2 Byte and bit order
 
@@ -180,11 +182,11 @@ patterns that both Vivado and Quartus map.
 - **Framebuffer:** byte-addressed, one byte per pixel, pixel (x, y) at
   `fb_base_i + buffer_offset + y·pitch + x`. On the master bus, byte lane *i*
   (`DAT[8i+7:8i]`) is address +*i*, which is the LiteDRAM and LiteX convention.
-  Every GX pitch (1024, 1152, 1280, 1600) is a multiple of 16, so every scan
-  line starts on a 128-bit word.
+  Every GX pitch (1024, 1152, 1280, 1600, and the single-chip 1920 and
+  2048) is a multiple of 16, so every scan line starts on a 128-bit word.
 - **1-bit data and COLOR8 FONT words** follow the spec's MSB-first order
   (bit 31 = leftmost pixel, bits 31:24 = pixel X0). Converting to the little-endian
-  memory lanes happens in `gxe_pixel`. The 80386 mode (FHC LITTLE_ENDIAN)
+  memory lanes happens in `gxe_engine`. The 80386 mode (FHC LITTLE_ENDIAN)
   is stored but treated as unsupported, since no software uses it.
 
 ### 4.3 Outputs
@@ -192,7 +194,7 @@ patterns that both Vivado and Quartus map.
 `irq_o` (vertical blank: INTEN & INT), `busy_o`, `vsync_o`/`vblank_o`, and
 the video state (palette write port, overlay colours, DAC masks and command,
 cursor bitmaps and position, VIDEO enable, timing values, displayed-buffer
-select) for a downstream scan-out. Details depend on D1.
+select) for a downstream scan-out (D1a); `doc/interface.md` lists them.
 
 ### 4.4 Bus holding policy
 
@@ -207,7 +209,8 @@ The real GX holds the host bus on FONT and on vertex writes while busy.
 | reads of other registers | wait only for queued writes ahead of them, so read-after-write is coherent |
 
 The queue depths are parameters, sized in M8 against SBus and 68020 write
-rates. On the integration side, RD5480's errata #17 still applies: the CPU's
+rates: 16 (§9). On the integration side, RD5480's errata #17 still
+applies: the CPU's
 access must not be able to block the engine's own memory traffic. In SBusFPGA
 the FBC slave and the engine's memory port are separate SoC bus ports, which
 keeps them apart.
@@ -221,7 +224,8 @@ pending tests are the to-do list):
   from Wish7990/RD5480, a framebuffer model with an access log used as a
   scoreboard (fills must not read; D read only when needed), the framebuffer
   at a non-zero `fb_base`. Test prefixes by trust: `infra_`, `layout_`,
-  `unit_`, `reg_`, `draw_`, `blit_`, `font_`, `sys_`, `rand_`, `perf_`.
+  `reg_`, `draw_`, `blit_`, `font_`, `mem_`, `recipe_`, `bus_`, `trace_`,
+  `perf_`, `tec_`.
 - **Layout tests:** `gxe_pkg` (through `tb_top` outputs) and the C++ side
   (`generated/gx_regs.h`, used directly) against `gx-registers.json`.
 - **Reference model** (`tb/cpp/ref_gx.*`): written from `gx-spec.md`, never
@@ -249,8 +253,9 @@ The system-level check, run separately from `make test`, follows RD5480's
   FHC.CONFIG, vblank, VRAM pointer, dirty range). Its VRAM is QEMU's. Each
   access runs until the engine is idle again. A self test drives it through
   `dlopen` against the reference model and the PROM trace.
-- `cosim/qemu-patches/`: a QEMU patch on top of `qemu-sun3`'s stack, applied
-  by `make qemu`. With `GXE_RTL=<lib>` set, `cg6.c` sends FBC/TEC accesses to
+- `cosim/qemu-patches/`: QEMU patches on top of `qemu-sun3`'s stack, applied
+  by `make qemu` (`cosim/README.md` lists them). With `GXE_RTL=<lib>` set,
+  `cg6.c` sends FBC/TEC accesses to
   the RTL, which draws into the cg6 VRAM; DAC, FHC and THC stay QEMU's, as on
   SBusFPGA. Unset, QEMU's own model runs, and `cosim/run-cosim.py` compares
   the two screens and VRAMs.
@@ -263,19 +268,22 @@ The system-level check, run separately from `make test`, follows RD5480's
   2. SunOS 4.1.1 console, then SunView (shelltool, clock, textedit). Its
      direct VRAM writes (D2) are covered by the live run, not by traces;
   3. OpenWindows 2.0 (xnews, olwm, cmdtool, File Manager): lines, polygons,
-     patterns, cursor.
+     patterns, cursor;
+  4. (M12) SunOS 4.1.4 on a SPARCstation 5 with a TurboGX+: sundiag's
+     `cg6test` and OpenWindows 3, with Sun's PROM or our own FCode PROM
+     (`cosim/fcode`) at any of its modes, up to 1920×1080 and 8 MiB.
 - `scripts/setup-qemu.sh` builds QEMU into `work/`; `cosim/run-cosim.py`
   runs each workload headless both ways and leaves the screens, VRAMs and
   traces in `work/runs/`.
 
-## 7. Decisions needed (default in bold, used until decided otherwise)
+## 7. Decisions (the choice in bold)
 
-- **D1. Video output.** (a) **The engine holds the THC/DAC state, generates
-  timing and vblank, and exports palette, cursor and timing for the
-  downstream video pipeline**; (b) also ship an optional `gxe_scanout`
-  (second read master, palette lookup, 32×32 cursor overlay, RGB + sync
-  out) in a late milestone. Both downstream projects already have scan-out
-  (SBusFPGA's `cg6_fb`, Sun-3_FPGA's bw2 path), so (a) first.
+- **D1. Video output (a done; b open, M13).** (a) **The engine holds the
+  THC/DAC state, generates timing and vblank, and exports palette, cursor
+  and timing for the downstream video pipeline**; (b) also ship an optional
+  `gxe_scanout` (second read master, palette lookup, 32×32 cursor overlay,
+  RGB + sync out) in a late milestone. Both downstream projects already
+  have scan-out (SBusFPGA's `cg6_fb`, Sun-3_FPGA's bw2 path), so (a) first.
 - **D2. Direct VRAM access (DFB) (decided at M5: a).** (a) **The integrator
   maps VRAM straight onto its memory, and the engine exports `busy_o`**
   (software already waits for idle before touching VRAM, §3.3); (b)
@@ -288,11 +296,15 @@ The system-level check, run separately from `make test`, follows RD5480's
   `MEM_DW`. Area matters most on the A35T (20.8k LUTs, 50 BRAM36, shared with
   the SBus logic and the other peripherals): the budget is set in M8 against
   what `cg6_accel` with its VexRiscv, ROM and RAM uses today. An occasional
-  MAX 10 synthesis checks portability.
-- **D4. Licence.** **CERN-OHL-S-2.0**, as RD5480; MIT for the files taken
-  from Wish7990.
-- **D5. Wishbone flavour for the master.** Classic with bursts (as RD5480)
-  or pipelined; decided at M2.
+  MAX 10 synthesis checks portability. The A35T budget is still open: it
+  needs `cg6_accel`'s own build to compare with (M8).
+- **D4. Licence (decided).** **CERN-OHL-S-2.0**, as RD5480; MIT for the
+  files taken from Wish7990; GPL-2.0 for the FCode PROM `cosim/fcode/gx.fth`
+  (from SBusFPGA's driver) and, like the QEMU files they change,
+  GPL-2.0-or-later for `cosim/qemu-patches`.
+- **D5. Wishbone flavour for the master (decided at M2).** **Classic with
+  incrementing bursts** (CTI `010`, BTE linear), as RD5480; LiteDRAM's
+  native port is the other choice (`LITEDRAM`, M9).
 
 ## 8. Milestones
 
@@ -316,13 +328,24 @@ Each milestone starts by writing its tests as pending with real bodies.
 | **M12** | Single-chip variants for SBus boards: LSC/TGX timing registers (THC `0x0A0`-`0x0CC`), STRAP, sense, REV 6/8/11 behaviour (and their idle rules), Bt467 ID. | PROM sequences from IPX/LX/TurboGX+ (`work/notes/tgxplus.md`) play back. |
 | **M13** | Integration: LiteX wrapper (`litex/gxe.py`) replacing SBusFPGA's `cg6_accel`; a P4 card for Sun-3_FPGA (all three blocks, `HAS_SYS_REGS=1`, its own scan-out fed from the exported state); `doc/porting.md`; optional `gxe_scanout` (D1b). | NetBSD's accelerated console and X11 on SBusFPGA at least as well as the VexRiscv emulation; SunOS 4.1.1 SunView on Sun-3_FPGA. |
 
-**Status (2026-12-13):** M0 done. The M1 to M4 RTL is written and passes
-the regression against the reference model, in every `test-all`
-configuration: 32 tests covering registers, classification, rectangles,
-BLIT in all overlap directions, FONT COLOR1/COLOR8 write and read. Still open
-before M1 to M4 are done: M1b.
+M0-M5 is the shortest path to something the downstream projects can try:
+it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.
 
-Since then: `make qemu` builds the patched QEMU under `work/`, `make traces`
+**Status (2026-12-18):** M0 to M12 are done, with one gap: M12's IPX and LX
+PROM sequences, whose images are not at hand (the LSC, `FBC_REV` 5-8, is
+built from gx-spec 12.1 and checked by the directed tests only). M13 is the
+only open milestone. `litex/gxe.py` and `doc/porting.md` are written, and
+the wrapper elaborates in a mainline LiteX SoC (M1b). Still open: the P4
+card top for Sun-3_FPGA, the optional `gxe_scanout` (D1b), and the
+done-when itself, which needs the boards. The regression has 88 tests in
+24 `test-all` configurations. The notes below record what each milestone
+found, in order.
+
+M1 to M4: the RTL passed the regression against the reference model in
+every `test-all` configuration, then 32 tests covering registers,
+classification, rectangles, BLIT in all overlap directions, FONT
+COLOR1/COLOR8 write and read. After them, `make qemu` builds the patched
+QEMU under `work/`, `make traces`
 records PROM 3.0.1's register traffic, and the `trace_` tests replay it.
 Both the boot and a scrolling console session end with VRAM identical to
 QEMU's, and every read matches QEMU and the model. The replay showed FONT
@@ -367,10 +390,10 @@ differs. SunView found errata #11 (FCOLOR, BCOLOR, PLANEMASK and PATTALIGN
 now keep all 32 bits). OpenWindows 2.0 (`openwin`) too, after errata #12:
 `busy_o` and STATUS.BUSY now cover a FONT word from its ACK, and integrators
 hold direct VRAM accesses while `busy_o` is high, because OpenWindows writes
-VRAM right after FONT without waiting. Still to do for M7: workloads that use
-the mouse (menus, moving windows, xnews' lines and polygons). The SunView
-demos in `/usr/demo/sunview1` animate without end, so they cannot end in a
-screen to compare. `qemu-trace.py` now sends mouse moves and clicks, and
+VRAM right after FONT without waiting. The mouse came next (menus, moving
+windows, xnews' lines and polygons). The SunView demos in
+`/usr/demo/sunview1` animate without end, so they cannot end in a screen to
+compare; instead `qemu-trace.py` sends mouse moves and clicks, and
 `sunview-mouse` drags the shelltool by its frame and holds the root menu
 open, and `openwin-mouse` drags the File Manager by its title bar and holds
 olwm's workspace menu open: both identical to QEMU. M7 is done: sundiag's `cg6test`
@@ -503,9 +526,6 @@ SBusFPGA's) runs the same at any of its modes; at 1920x1080 in 4 MiB, with
 as they are with 8 MiB (`VRAM_LOG2 = 23`, the most an SBus GX's map holds).
 `make ooc OOC_CFGS=xc7a100tfgg676-1:64:23:1:1 OOC_EXTRA="FBC_REV=4'd11"`:
 113.9 MHz, 9,730 LUTs. `test-all` has two 8 MiB configurations.
-
-M0-M5 is the shortest path to something the downstream projects can try:
-it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.
 
 ## 9. Risks
 

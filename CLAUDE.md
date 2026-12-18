@@ -44,7 +44,7 @@ make test VRAM_LOG2=23 FBC_REV=11  # 8 MiB, the most an SBus GX's map holds
 make test FBC_REV=11 VRAM_LOG2=22  # a single-chip GX (TurboGX+; 5-8 the LSC): STRAP, load-clock timing, dbuf.c's MISC
 make test-all              # every configuration in TEST_ALL; build/test-*.log
 make wave T=<test>         # build/waves/<test>.vcd
-make lint                  # Verilator -Wall over 16 parameter sets: must stay silent
+make lint                  # Verilator -Wall over 18 parameter sets: must stay silent
 make lint-icarus           # Icarus parse
 make synth                 # Yosys elaboration of every module
 make qemu                  # QEMU with the cg6 model (Sun-3 P4, and SBus on a SPARCstation 5), under work/ (needs network once)

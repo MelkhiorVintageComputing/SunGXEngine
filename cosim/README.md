@@ -62,6 +62,58 @@ trace lines after which the model's pixel (x, y) changed. `trace_openwin`
 replays that trace into the RTL and the model; it skips if the trace is
 absent.
 
+## XGL: SunOS 4.1.1's demos
+
+SunOS 4.1.1 ships XGL 1.1 (`/usr/lib/libxgl.so.1.1`) and three demos built
+with it, `/usr/demo/XGL/SRCS`: `mandelbrot`, `test_sphere` and `xgl_logo`,
+XView programs for OpenWindows. XGL has a GX pipeline of its own: it maps
+the FBC and TEC, and sends every point through the TEC's transforms, which
+QEMU's GX does not have (errata #16). On QEMU none of the demos draws:
+mandelbrot's canvas stays black, test_sphere shows one large triangle, and
+xgl_logo nothing. So these workloads run on the RTL alone, with the TEC
+transforms, and record its register trace into `work/traces`. The
+`trace_xgl_*` tests replay that into the RTL and the reference model, whose
+TEC is written from the TEC manual, and compare every read and the VRAM.
+
+```sh
+make -C cosim/rtl FBC_REV=1 VRAM_LOG2=20 HAS_TEC_XFORM=1
+cosim/run-cosim.py xgl-mandelbrot xgl-sphere xgl-logo   # about 8 minutes each
+make test T=trace_xgl HAS_TEC_XFORM=1                   # under a minute
+```
+
+| Workload | What | FBC/TEC accesses |
+|---|---|--:|
+| `xgl-mandelbrot` | the Fractal Demo: the set at its coarsest sample size (32 pixels) | 620,887 |
+| `xgl-sphere` | test_sphere: 648 triangles unshaded, then facet shading from its menu, redrawn | 700,399 |
+| `xgl-logo` | xgl_logo: three clicks on Step (the first gives the window focus), the logo's wire frame in perspective | 603,455 |
+
+Each starts the demo from `/.openwin-init`. The menu steps of `xgl-sphere`
+depend on the pointer landing on the right items. The screen is in
+`work/runs/<w>-rtl.ppm`.
+
+How XGL uses the GX, from the traces:
+
+- mandelbrot's blocks are rectangles through the TEC's 2-D matrix,
+  autoloaded into the FBC and drawn by it. The replay's VRAM is the
+  co-simulation's, byte for byte.
+- xgl_logo's lines go the same way, and its VRAM also matches.
+- test_sphere writes each vertex to the TEC's float triangle port (z, y,
+  then x, which starts the transform). It reads DATA10 and CLIPCHECK, then
+  MISC for the autoload INDEX, then the triangle's three vertices back from
+  the FBC's X/Y registers. It never issues DRAW: the CPU fills and shades
+  the triangle in VRAM. The replay checks the readbacks; its VRAM lacks the
+  sphere, about 104,000 bytes, and is compared with the model only.
+
+Once, in a session driven by hand, one facet of the shaded sphere came out
+red (a back face) and its neighbours in other greys. It did not recur in
+four traced runs, so its cause is unknown. One candidate, unconfirmed: the
+kernel's context switch (`cg6_cntxsave` and `cg6_cntxrestore` on a page
+fault) does not restore MISC.INDEX. A MISC write loads INDEX only with
+INDEX_MOD, which reads 0 (gx-spec, QEMU and the RTL agree). So if another
+process's autoloads move INDEX between XGL's x write and its MISC read, XGL
+reads the wrong vertex slots. Each traced run had 30 to 38 context switches
+while the sphere drew, none in that window.
+
 ## The SPARCstation 5 and its TurboGX+
 
 The single-chip GX (`FBC_REV` 11, 4 MiB) runs in QEMU's SPARCstation 5,
@@ -350,6 +402,11 @@ drawn (doc/errata.md #16).
 
 With HAS_POLY = 0, STATUS differs 1,226 and 9,742 times in its DRAW_HW/SW
 bits (errata #7); screens and VRAM are identical either way.
+
+The XGL demos (2026-12-19, HAS_TEC_XFORM = 1, the RTL alone): all three
+draw, and `trace_xgl_*` passes for each, with every read and the VRAM equal to
+the model's. `xgl-mandelbrot` takes 17.2 million clocks, `xgl-sphere` 18.8
+million and `xgl-logo` 15.8 million; the longest access is 222,470 clocks.
 
 Clock counts move by a few clocks between runs: the vertical blanks fall
 at different points of QEMU's real-time clock.

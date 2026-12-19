@@ -15,7 +15,9 @@
 # the same machine with Solaris 2.4 from work/sol24 (cosim/setup-sol24.sh,
 # cosim/setup-denizen.sh), the netbsd-* ones NetBSD 11.1 from work/netbsd
 # (cosim/setup-netbsd.sh); all are driven through a shell on ttyb by
-# cosim/ss5-console.py.
+# cosim/ss5-console.py.  The xgl-* ones (SunOS 4.1.1's XGL demos) run on the
+# RTL alone, built with HAS_TEC_XFORM=1, and record its register trace into
+# work/traces for the trace_xgl_* tests: QEMU's GX cannot draw them.
 #
 # Needs make qemu (which applies cosim/qemu-patches) and make -C cosim/rtl
 # (FBC_REV=11 VRAM_LOG2=22 for ss5-*, sol24-* and netbsd-*, and
@@ -40,6 +42,11 @@ TRACE = os.path.join(ROOT, "scripts/qemu-trace.py")
 DISK = os.path.join(ROOT, "work/sunos/disks/sunos411.img")
 SUNOS = ["--disk", DISK, "--mem", "24M", "--no-trace", "--settle", "4"]
 LOGIN = "@20 b sd()\\n@6 root\\n"
+# /.openwin-init that starts one XGL demo from its directory
+XGL_INIT = ("setenv OPENWINHOME /usr/openwin\\n"
+            "echo cd /usr/demo/XGL/SRCS > /.openwin-init\\n"
+            "echo ./{} \\\\& >> /.openwin-init\\n"
+            "chmod +x /.openwin-init\\n")
 WORKLOADS = {
     "boot": [],
     "scroll": ["--keys", "kb\\n" * 12],     # 12 unknown commands: the screen scrolls
@@ -79,6 +86,23 @@ WORKLOADS = {
                               "!jump -1200 -1000\\n!move 150 65\\n"
                               "!down left\\n!move 150 100\\n!up left\\n"
                               "!move 200 -100\\n!down right\\n"],
+    # SunOS 4.1.1's XGL 1.1 demos (/usr/demo/XGL/SRCS), one each in
+    # OpenWindows 2.0.  XGL's cg6 pipeline sends every point through the
+    # TEC's transforms, which QEMU's GX does not do (errata #16): QEMU draws
+    # none of the demos.  So these run on the RTL alone (HAS_TEC_XFORM=1),
+    # which records its register trace into work/traces for the trace_xgl_
+    # tests to check against the reference model (RECORDED below).
+    # mandelbrot: the set at its coarsest sample size, rectangles
+    "xgl-mandelbrot": SUNOS + ["--keys", LOGIN + XGL_INIT.format("mandelbrot") + "@60 /usr/openwin/bin/openwin\\n"],
+    # test_sphere: 648 triangles; then facet shading from its menu, redrawn
+    "xgl-sphere": SUNOS + ["--keys", LOGIN + XGL_INIT.format("test_sphere") + "@60 /usr/openwin/bin/openwin\\n"
+                           "!jump -1200 -1000\\n!move 150 120\\n!down right\\n@2 !move 0 18\\n@2 !move 60 0\\n"
+                           "@2 !move 20 16\\n@5 !up right\\n"
+                           "@2 !down right\\n@2 !move 12 10\\n@60 !up right\\n"],
+    # xgl_logo: the logo's wire frame, two steps of its rotation
+    "xgl-logo": SUNOS + ["--keys", LOGIN + XGL_INIT.format("xgl_logo") + "@60 /usr/openwin/bin/openwin\\n"
+                         "!jump -1200 -1000\\n!move 76 20\\n@10 !click left\\n@20 !click left\\n"
+                         "@20 !click left\\n"],
 }
 DEFAULT = ["boot", "scroll"]
 
@@ -181,6 +205,38 @@ SS5 = {
 # Workloads that judge themselves, run on the RTL alone with --rtl-only
 # (sol24-denizen always)
 SELF_CHECKING = ("ss5-cg6test", "sol24-denizen", "cg6test")
+# Workloads QEMU cannot draw: the RTL alone, its register trace recorded
+# into work/traces/<name>.trace (and its VRAM, .vram) for the trace_ tests
+RECORDED = ("xgl-mandelbrot", "xgl-sphere", "xgl-logo")
+TRACES = os.path.join(ROOT, "work/traces")
+RTL_TRACE_LINE = re.compile(r"gxe_rtl: (?:([RW]) ([0-9a-f]{4}) (\d) (?:<-|->) ([0-9a-f]{8})|C ([0-9a-f]{8}))")
+
+
+def record_trace(stderr_path, name):
+    """The library's GXE_RTL_TRACE log into the trace_ tests' format, as
+    qemu-trace.py writes it: FBC/TEC accesses, and FHC.CONFIG's changes as
+    FHC writes.  Returns the number of accesses."""
+    n, prev, rep = 0, None, 0
+    with open(stderr_path, errors="replace") as f, open(os.path.join(TRACES, name + ".trace"), "w") as o:
+        for line in f:
+            m = RTL_TRACE_LINE.match(line)
+            if not m:
+                continue
+            if m[5]:
+                o.write(f"W fhc 0000 4 {m[5]}\n")
+                n, prev = n + 1, None
+                continue
+            key = m.group(1, 2, 3, 4)
+            if m[1] == "R" and key == prev:      # polls folded to two, as qemu-trace.py
+                rep += 1
+                if rep >= 2:
+                    continue
+            else:
+                rep = 0
+            prev = key
+            o.write(f"{m[1]} fbc {m[2]} {m[3]} {m[4]}\n")
+            n += 1
+    return n
 
 # Differences known and explained (doc/errata.md), as (register, bits).
 KNOWN = {
@@ -201,6 +257,9 @@ def run(name, rtl, rom=None):
     if rtl:
         env["GXE_RTL"] = LIB
         env["GXE_RTL_CHECK"] = "1"
+    if rtl and name in RECORDED:
+        env["GXE_RTL_TRACE"] = "1"
+        env.pop("GXE_RTL_CHECK")
     if name in SS5:
         steps, until = SS5[name]
         steps = [t.replace("{areas}", DENIZEN_AREAS) for t in steps]
@@ -214,13 +273,19 @@ def run(name, rtl, rom=None):
     else:
         cmd = [sys.executable, TRACE, out, "--timeout", "1800"] + WORKLOADS[name]
     # Stopped, the child is terminated, not killed, so that it stops QEMU
-    p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # A recorded workload's stderr is its trace, hundreds of MB: into a file
+    errf = open(out + ".stderr", "w+") if name in RECORDED and rtl else None
+    p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=errf or subprocess.PIPE, text=True)
     try:
         stdout, stderr = p.communicate()
     except BaseException:
         p.terminate()
         p.wait(30)
         raise
+    if errf:
+        errf.seek(0)
+        stderr = "".join(l for l in errf if not RTL_TRACE_LINE.match(l))
+        errf.close()
     if p.returncode:
         sys.exit(f"{name}: QEMU run failed:\n{stdout}{stderr}")
     return out, stderr
@@ -335,8 +400,10 @@ def main():
     DENIZEN_AREAS = "" if a.denizen == "ALL" else a.denizen
     if not re.fullmatch(r"[a-z_ ]*", DENIZEN_AREAS):
         ap.error("--denizen: area names, or ALL")
-    if a.rtl_only and any(w not in SELF_CHECKING for w in a.workloads):
+    if a.rtl_only and any(w not in SELF_CHECKING + RECORDED for w in a.workloads):
         ap.error(f"--rtl-only is for the workloads that check themselves: {' '.join(SELF_CHECKING)}")
+    if any(w in RECORDED for w in a.workloads) and any(w not in RECORDED for w in a.workloads):
+        ap.error(f"{' '.join(RECORDED)} need a library built with HAS_TEC_XFORM=1: run them on their own")
     for w in a.workloads:
         if w not in WORKLOADS and w not in SS5:
             ap.error(f"unknown workload {w}")
@@ -363,11 +430,12 @@ def main():
         cfg = f.read().split()
     v = {4: 22, 8: 23}[a.vram]
     xform = "sol24-denizen" in a.workloads
-    want = ([f"v{v}", "r11"] + (["t1"] if xform else [])) if ss5 else ["v20", "r1"]
+    xform = xform or any(w in RECORDED for w in a.workloads)
+    want = ([f"v{v}", "r11"] if ss5 else ["v20", "r1"]) + (["t1"] if xform else [])
     if not all(t in cfg for t in want):
         sys.exit(f"{LIB} is built for {' '.join(cfg)}: make -C cosim/rtl "
-                 + (f"FBC_REV=11 VRAM_LOG2={v}" + (" HAS_TEC_XFORM=1" if xform else "") if ss5
-                    else "FBC_REV=1 VRAM_LOG2=20"))
+                 + (f"FBC_REV=11 VRAM_LOG2={v}" if ss5 else "FBC_REV=1 VRAM_LOG2=20")
+                 + (" HAS_TEC_XFORM=1" if xform else ""))
     hdr = os.path.join(ROOT, "work/qemu/hw/display/gxe_rtl.h")
     if not os.path.exists(hdr) or not filecmp.cmp(hdr, os.path.join(ROOT, "cosim/rtl/gxe_rtl.h"),
                                                   shallow=False):
@@ -375,6 +443,19 @@ def main():
     os.makedirs(RUNS, exist_ok=True)
     bad = 0
     for name in a.workloads:
+        if name in RECORDED:
+            rtl, log = run(name, True)
+            if "SunGXEngine RTL" not in log:
+                sys.exit(f"{name}: QEMU did not load the RTL:\n{log}")
+            os.makedirs(TRACES, exist_ok=True)
+            n = record_trace(rtl + ".stderr", name)
+            shutil.copyfile(rtl + ".vram", os.path.join(TRACES, name + ".vram"))
+            os.unlink(rtl + ".stderr")
+            summary = next(l for l in log.splitlines() if "SunGXEngine RTL:" in l)
+            print(f"{name}: RTL only ({' '.join(cfg)}), screen in {os.path.relpath(rtl, ROOT)}.ppm; "
+                  f"{n} accesses recorded into work/traces/{name}.trace, for "
+                  f"make test T=trace_{name.replace('-', '_')} HAS_TEC_XFORM=1; {summary.split(': ', 2)[-1]}")
+            continue
         if a.rtl_only or name == "sol24-denizen":
             rtl, log = run(name, True, a.rom)
             if "SunGXEngine RTL" not in log:

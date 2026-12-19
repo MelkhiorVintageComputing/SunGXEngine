@@ -208,6 +208,7 @@ traces:
 	  $(PYTHON) scripts/qemu-trace.py work/traces/tgxplus-test --card tgxplus --settle 5 \
 	    --timeout 300 --keys '^stop a\n@8 words\n \n \nq\n@10 test screen\n'; \
 	else echo "no Inputs/OS/ss5.bin or qemu-system-sparc: the TurboGX traces are not recorded"; fi
+	@echo "trace_xgl_*: QEMU cannot draw XGL; their traces come from the RTL (cosim/README.md, XGL)"
 
 # M5: the RTL as QEMU's FBC/TEC, compared with QEMU's own (cosim/README.md)
 cosim:

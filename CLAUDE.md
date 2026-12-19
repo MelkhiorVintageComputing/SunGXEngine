@@ -53,6 +53,7 @@ make litex-probe           # litex/gxe.py in a LiteX SoC: generate, lint, elabor
 make ooc                   # Vivado out of context, place and route: Fmax and area (OOC_CFGS); gate 110 MHz
 make cosim                 # QEMU with the RTL as its FBC vs QEMU's own (cosim/README.md)
 cosim/setup-sunos.sh; cosim/run-cosim.py sunos sunview   # SunOS 4.1.1 and SunView
+make -C cosim/rtl HAS_TEC_XFORM=1; cosim/run-cosim.py xgl-mandelbrot xgl-sphere xgl-logo   # SunOS 4.1.1's XGL demos: RTL only, traces for trace_xgl_*
 cosim/setup-ss5.sh; make -C cosim/rtl FBC_REV=11 VRAM_LOG2=22; cosim/run-cosim.py ss5-cg6test ss5-openwin   # SS-5, TurboGX+, SunOS 4.1.4
 cosim/setup-sol24.sh; cosim/setup-denizen.sh; cosim/run-cosim.py sol24-console sol24-openwin   # Solaris 2.4 (doc/solaris.md)
 make -C cosim/rtl FBC_REV=11 VRAM_LOG2=22 HAS_TEC_XFORM=1 DBUF=1; cosim/run-cosim.py --denizen ALL sol24-denizen   # XGL's test suite, hours
@@ -63,7 +64,8 @@ make -C cosim/fcode MODE=1920x1080x60; cosim/run-cosim.py --rom work/fcode/gx-19
 
 `trace_` tests replay QEMU's register traffic into the DUT and compare reads
 and the final VRAM with QEMU's. Without `work/traces` they log that and pass.
-The Sun-3 traces need a two-chip build with 1 MiB; the TurboGX ones
+The Sun-3 traces need a two-chip build with 1 MiB (`trace_xgl_*` also `HAS_TEC_XFORM=1`: QEMU cannot
+draw XGL, so their traces are the RTL's own, from `run-cosim.py xgl-*`); the TurboGX ones
 `FBC_REV=11` with 1 MiB (`tgx`) or 4 MiB (`tgxplus*`), and their VRAM is
 checked against the model only (errata #25).
 The traces carry Sun's PROM font and stay in `work/`, uncommitted.

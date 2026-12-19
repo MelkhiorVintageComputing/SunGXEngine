@@ -49,7 +49,7 @@ The engine has:
 ## Testing
 
 The regression (`tb/`) checks the RTL against a reference model written from
-gx-spec: 89 tests in each of 24 configurations (`make test-all`).
+gx-spec: 92 tests in each of 24 configurations (`make test-all`).
 Register traces recorded in QEMU (PROMs, SunOS) replay into both.
 
 The co-simulation (`cosim/`, `cosim/README.md`) runs whole systems in
@@ -59,6 +59,7 @@ screen and VRAM with QEMU's own FBC:
 | Machine | Software | Result |
 |---|---|---|
 | Sun-3/60, P4 GX | PROM 3.0.1, SunOS 4.1.1, SunView, OpenWindows 2.0, sundiag's `cg6test` | identical |
+| Sun-3/60, P4 GX | SunOS 4.1.1's XGL 1.1 demos in OpenWindows 2.0 (QEMU's GX cannot draw them: no TEC transforms) | drawn; the RTL's traces match the reference model |
 | SPARCstation 5, TurboGX+ | SunOS 4.1.4, OpenWindows 3, `cg6test` with double buffering | identical |
 | SPARCstation 5, TurboGX+ | Solaris 2.4: console, OpenWindows 3.4 | identical |
 | SPARCstation 5, TurboGX+ | Solaris 2.4: XGL 3.1's test suite (DDK), against images taken on a real cg6 | 605 of 611 tests pass (`doc/solaris.md`) |

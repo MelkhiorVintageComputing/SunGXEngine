@@ -142,7 +142,11 @@ struct Replay {
       if (sscanf(w, "%d,%d", &x, &y) == 2) watch = long(y) * ref.pitch() + x;
     }
     int watched = watch >= 0 ? ref.vram()[size_t(watch)] : 0;
+    size_t n = 0;
     for (const Access& a : tr) {
+      // The memory model logs every beat; a long trace (trace_xgl) would
+      // keep gigabytes of it, which nothing here reads
+      if ((++n & 0xffff) == 0) env.fb().clear_log();
       if (watch >= 0 && ref.vram()[size_t(watch)] != watched) {
         logf("watch: pixel %02x -> %02x before line %d", watched, ref.vram()[size_t(watch)], a.line);
         watched = ref.vram()[size_t(watch)];
@@ -267,7 +271,7 @@ void replay(Env& env, const char* name, int abort_after = 0, bool qemu_vram = tr
   if (qemu_vram)
     CHECK_MSG(n == 0, std::to_string(n) + " VRAM bytes differ from QEMU:" + diff);
   else
-    note(std::to_string(n) + " VRAM bytes differ from QEMU's (the guest's own VRAM writes)");
+    note(std::to_string(n) + " VRAM bytes differ from the recording's (the guest's own VRAM writes)");
   CHECK_EQ(gx_compare(env), std::string());
   note(std::to_string(tr.size()) + " accesses, " + std::to_string(r.draws) + " draws, " +
        std::to_string(r.blits) + " blits, " + std::to_string(r.fonts) + " FONT words");
@@ -346,6 +350,39 @@ TEST(trace_prom301_scroll) {
 TEST(trace_openwin) {
   if (!sun3_gx(env)) return;
   replay(env, "openwin", 0, false);
+}
+
+// SunOS 4.1.1's XGL 1.1 demos (/usr/demo/XGL/SRCS) in OpenWindows 2.0
+// (cosim/run-cosim.py xgl-*).  XGL's cg6 pipeline sends every point through
+// the TEC's transforms, which QEMU's GX does not do (doc/errata.md #16), so
+// these traces are the RTL's own, recorded in co-simulation with
+// HAS_TEC_XFORM: the replay checks the RTL against the reference model's TEC,
+// written from the TEC manual.  XGL also writes VRAM directly: the VRAM is
+// the model's to check.
+static bool xgl(Env& env) {
+  if (!sun3_gx(env)) return false;
+  // as the co-simulation library they were recorded from
+  if (!env.tec_xform() || !env.has_poly() || !env.has_sys()) {
+    note("recorded with the TEC transforms, the rasteriser and the FHC: needs HAS_TEC_XFORM=1 "
+         "HAS_POLY=1 HAS_SYS_REGS=1; not checked");
+    return false;
+  }
+  return true;
+}
+
+// mandelbrot: the set at its coarsest sample size, rectangles
+TEST(trace_xgl_mandelbrot) {
+  if (xgl(env)) replay(env, "xgl-mandelbrot", 0, false);
+}
+
+// test_sphere: 648 triangles, unshaded, then facet-shaded
+TEST(trace_xgl_sphere) {
+  if (xgl(env)) replay(env, "xgl-sphere", 0, false);
+}
+
+// xgl_logo: the logo's wire frame in perspective, two steps of its rotation
+TEST(trace_xgl_logo) {
+  if (xgl(env)) replay(env, "xgl-logo", 0, false);
 }
 
 }  // namespace rtb

@@ -161,6 +161,9 @@ void gxe_rtl_write(GxeRtl* r, uint32_t off, uint32_t value, unsigned size) {
 }
 
 void gxe_rtl_set_config(GxeRtl* r, uint32_t config) {
+  // in the trace too, so that a replay (trace_xgl) can set its FHC
+  if (r->trace && config != r->dut->dut_ext_config_i)
+    fprintf(stderr, "gxe_rtl: C %08x\n", config);
   r->dut->dut_ext_config_i = config;
   r->sim->run_cycles(r->clk, 2);
 }

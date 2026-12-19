@@ -338,7 +338,7 @@ only open milestone. `litex/gxe.py` and the two integration guides are
 written, and the wrapper elaborates in a mainline LiteX SoC (M1b). The
 boards' integration (SBusFPGA's SoC, Sun-3_FPGA's P4 card and scan-out) is
 done in their own projects. Still open here: the optional `gxe_scanout` (D1b), and the
-done-when itself, which needs the boards. The regression has 88 tests in
+done-when itself, which needs the boards. The regression has 92 tests in
 24 `test-all` configurations. The notes below record what each milestone
 found, in order.
 

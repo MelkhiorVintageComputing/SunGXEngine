@@ -539,6 +539,13 @@ six left are in `doc/solaris.md`. `make ooc OOC_EXTRA="HAS_TEC_XFORM=1'b1"`:
 XC7A100T, 64 bits, 4 MiB, 112.6 MHz, 11,367 LUTs; XC7A35T, 128 bits, no sys
 regs, 111.5 MHz, 11,854 LUTs. `test-all`: 24 configurations × 89 tests.
 
+NetBSD 11.1 (`cosim/setup-netbsd.sh`, `cosim/README.md`), on the same
+machine, is the first software not Sun's: `cgsix.c`'s wsdisplay console and
+X.Org's `suncg6` driver with EXA, the code SBusFPGA's `cg6_accel` serves
+today, and so the closest the co-simulation comes to M13's done-when. Both
+workloads, console and X, are identical to QEMU in screen and VRAM, with no
+new finding.
+
 ## 9. Risks
 
 - **Line and polygon edges** are not fully specified (§14.2). Mitigation:

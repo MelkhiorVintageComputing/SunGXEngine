@@ -220,6 +220,61 @@ XGL past the end of QEMU's 4 MiB of VRAM, and Solaris reboots.
 `cosim/denizen-img.py` decodes denizen's `.img` files and compares two by
 colour (each machine allocates colour indices its own way).
 
+## NetBSD
+
+NetBSD 11.1/sparc on the same machine. Its `cgsix` driver
+(`sys/dev/sun/cgsix.c`) draws the wsdisplay console with the FBC itself, and
+X.Org's `suncg6` driver (`xf86-video-suncg6`, EXA) accelerates X: code
+written apart from Sun's, and the one SBusFPGA's `cg6_accel` emulates today.
+
+```sh
+make qemu                                   # with cosim/qemu-patches 0001-0005
+cosim/setup-netbsd.sh                       # once, about 10 minutes: the CD (350 MB), work/netbsd
+make -C cosim/rtl FBC_REV=11 VRAM_LOG2=22
+cosim/run-cosim.py netbsd-console netbsd-x11
+```
+
+| Workload | What | FBC/TEC accesses |
+|---|---|--:|
+| `netbsd-console` | boot to a root shell on ttyb, list `/bin` and `/usr/bin` on the GX console | 765,498 |
+| `netbsd-x11` | the same boot, then X: an xterm lists `/bin` and `/usr/bin`, then ctwm starts | 225,009 |
+
+What the drivers use (a trace of `netbsd-x11`, `GXE_RTL_TRACE=1`). The
+console: Gallant 12x22 (sparc's GENERIC has no anti-aliased font), each
+glyph a FONT write a row in COLOR1 with INCY 1 and the stipple ALU;
+scrolling by BLIT, erasing by ARECT, the text cursor by an ALU flip. X:
+fills by ARECT and RRECT (relative), copies, PLANEMASK, pixmaps in the
+VRAM below the screen (3 MB), and uploads by FONT writes in COLOR8 clipped
+by CLIPMINX/MAXX. The TEC is written once, at setup.
+
+`setup-netbsd.sh` downloads the release's CD once and checks it against its
+SHA512, then installs from the CD's microroot shell, as `setup-ss5.sh` does
+from SunOS's miniroot: newfs, the sets base, etc, kern-GENERIC, modules,
+xbase, xetc, xfont and xserver, device nodes, configuration, boot block.
+Its traps:
+
+- OBP lists the SS-5's parallel port (`SUNW,bpp`), which QEMU does not
+  have behind it, and GENERIC's `bpp` faults on its first register read.
+  Both NVRAMs' `nvramrc` rename the node (`nobpp`), after a `probe-all`:
+  OBP 2.15 runs `nvramrc` before its own probe, and spells `encode-string`
+  and `property` `xdrstring` and `attribute`. QEMU and the other workloads
+  are unchanged.
+- The microroot has no node for the second CD-ROM (`cd1`, the CD on target
+  6; target 2 is QEMU's empty one), so one is made.
+- ttyb's getty waits for carrier unless the line is `local`.
+- Text written to `/dev/console` from ttyb gets `onlcr` only once someone has
+  logged in on the console, so the workload sets it (`stty -f`).
+- Started together, xterm and ctwm take colour cells in either order: the
+  screens are then identical and the VRAM's pixel values not. The
+  workload's `.xinitrc` starts ctwm once the listing is done.
+
+Reads that differ: MISC's buffer fields only (errata #22).
+
+Results (2026-12-19, MEM_DW = 64, `HAS_TEC_XFORM = 1`): both workloads
+identical to QEMU in screen and VRAM. `netbsd-console` takes 151.6 million
+clocks, `netbsd-x11` 25.2 million; the longest access is 262,556 clocks.
+Both runs of both take 7 minutes.
+
 ## How it fits together
 
 - `qemu-patches/0001-*.patch` (GPL-2.0-or-later, like the file it changes):
@@ -236,8 +291,8 @@ colour (each machine allocates colour indices its own way).
   LINECOUNT and VDS).
 - `ss5-console.py` drives a SPARCstation 5 through ttya or ttyb;
   `setup-ss5.sh` uses it to install SunOS 4.1.4, `setup-sol24.sh` Solaris
-  2.4 (and `setup-denizen.sh` denizen onto it), `run-cosim.py` for the
-  ss5 and sol24 workloads.
+  2.4 (and `setup-denizen.sh` denizen onto it), `setup-netbsd.sh` NetBSD
+  11.1, `run-cosim.py` for the ss5, sol24 and netbsd workloads.
 - `rtl/gxe_rtl.h` (MIT) is the C ABI, version-checked at load.
   `rtl/gxe_rtl.cpp` is `tb/sv/tb_top.sv` with the testbench's kernel and
   Wishbone models, over QEMU's VRAM. An access runs until it completes and

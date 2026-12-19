@@ -13,13 +13,13 @@
 # The ss5-* ones are a SPARCstation 5 with a TurboGX+ (FBC_REV 11, 4 MiB)
 # running SunOS 4.1.4 from work/ss5 (cosim/setup-ss5.sh), the sol24-* ones
 # the same machine with Solaris 2.4 from work/sol24 (cosim/setup-sol24.sh,
-# cosim/setup-denizen.sh); both are driven through a shell on ttyb by
+# cosim/setup-denizen.sh), the netbsd-* ones NetBSD 11.1 from work/netbsd
+# (cosim/setup-netbsd.sh); all are driven through a shell on ttyb by
 # cosim/ss5-console.py.
 #
 # Needs make qemu (which applies cosim/qemu-patches) and make -C cosim/rtl
-# (FBC_REV=11 VRAM_LOG2=22 for ss5-* and sol24-*, and HAS_TEC_XFORM=1 for
-# sol24-denizen).  Results in
-# work/runs/<workload>-{ref,rtl}.*
+# (FBC_REV=11 VRAM_LOG2=22 for ss5-*, sol24-* and netbsd-*, and
+# HAS_TEC_XFORM=1 for sol24-denizen).  Results in work/runs/<workload>-{ref,rtl}.*
 
 import argparse
 import filecmp
@@ -88,13 +88,16 @@ DEFAULT = ["boot", "scroll"]
 CON = os.path.join(ROOT, "cosim/ss5-console.py")
 VRAM_MIB = 4                                     # --vram
 DENIZEN_AREAS = "line"                           # --denizen
-# Per system: the disk, the NVRAM (the GX as console) and what makes them
+# Per system: the disk, the NVRAM (the GX as console), what makes them, and
+# the memory
 SYSTEMS = {
-    "ss5": ("work/ss5/sunos414.img", "work/ss5/nvram-gx.bin", "cosim/setup-ss5.sh"),
-    "sol24": ("work/sol24/sol24.img", "work/sol24/nvram-gx.bin", "cosim/setup-sol24.sh"),
+    "ss5": ("work/ss5/sunos414.img", "work/ss5/nvram-gx.bin", "cosim/setup-ss5.sh", "64M"),
+    "sol24": ("work/sol24/sol24.img", "work/sol24/nvram-gx.bin", "cosim/setup-sol24.sh", "64M"),
+    "netbsd": ("work/netbsd/netbsd.img", "work/netbsd/nvram-gx.bin", "cosim/setup-netbsd.sh", "128M"),
 }
 SS5_LOGIN = ["login: =>root"]
 SH = r"\n# =>"
+NB = r"\nnbsdqemu# =>"                            # NetBSD's root prompt
 # OpenWindows 3.4 on Solaris, as ss5-openwin's OW3 below; the X server's GX
 # module is ddxSUNWcg6
 OW34 = [SH + "OPENWINHOME=/usr/openwin; export OPENWINHOME; "
@@ -149,6 +152,26 @@ SS5 = {
         SH + "$OPENWINHOME/bin/cmdtool -Wp 600 120 -Ws 540 640 "
         "/bin/sh -c 'ls -l /etc /usr/bin; echo listed > /dev/ttyb; exec sleep 9999' &",
         r"listed\r?\n=>^quiet 20"], None),
+    # NetBSD 11.1's console (cgsix.c, wsdisplay): Gallant 12x22, a FONT
+    # write in COLOR1 a glyph row with INCY 1 (sparc's GENERIC has no
+    # anti-aliased font, whose COLOR8 path X's uploads take instead),
+    # scrolling by BLIT, erasing by ARECT, the cursor by an ALU flip.  The
+    # console's tty has onlcr only once someone has logged in on it
+    "netbsd-console": (SS5_LOGIN + [NB + "stty -f /dev/console opost onlcr; "
+                                    "ls -l /bin /usr/bin > /dev/console; echo lis''ted",
+                                    r"\nlisted\r?\n=>^quiet 5"], None),
+    # X11 on NetBSD (xf86-video-suncg6 with EXA: fills by ARECT and RRECT,
+    # copies, pixmaps off-screen, uploads by COLOR8 FONT): an xterm lists
+    # /bin and /usr/bin, then ctwm starts (/tmp/go): started together, the
+    # two take colour cells in either order, and the VRAM's pixel values
+    # then differ though the screens do not
+    "netbsd-x11": (SS5_LOGIN + [NB + "echo 'xsetroot -solid rgb:00/22/44' > .xinitrc",
+                                NB + "echo \"xterm -geometry 80x50+420+60 -e sh -c 'ls -l /bin /usr/bin; "
+                                "echo listed > /dev/ttyb; exec sleep 9999' &\" >> .xinitrc",
+                                NB + "echo 'read x < /tmp/go; exec ctwm -W' >> .xinitrc; mkfifo /tmp/go",
+                                NB + "startx > /tmp/x.log 2>&1 &",
+                                r"listed\r?\n=>echo go > /tmp/go",
+                                NB + "^quiet 20"], None),
     # XGL 3.1 through its GX pipeline (xglSUNWcg6, DGA), which draws through
     # the TEC: QEMU's TEC only stores, so this one is the RTL's alone (built
     # with HAS_TEC_XFORM=1), judged by the tests themselves against images
@@ -181,9 +204,10 @@ def run(name, rtl, rom=None):
     if name in SS5:
         steps, until = SS5[name]
         steps = [t.replace("{areas}", DENIZEN_AREAS) for t in steps]
-        disk, nvram, _ = (os.path.join(ROOT, f) for f in SYSTEMS[name.split("-")[0]])
+        disk, nvram, _, mem = SYSTEMS[name.split("-")[0]]
+        disk, nvram = os.path.join(ROOT, disk), os.path.join(ROOT, nvram)
         hours = 12 if name == "sol24-denizen" else 1
-        cmd = [sys.executable, CON, "-t", str(3600 * hours), "--gx", "--port", "ttyb", "--nvram", nvram,
+        cmd = [sys.executable, CON, "-t", str(3600 * hours), "-m", mem, "--gx", "--port", "ttyb", "--nvram", nvram,
                "--save", out, "--vram", str(VRAM_MIB)] + (["--rom", rom] if rom else []) + (
                ["-u", until] if until else []) + [out + ".console"] + steps + [
                "--", "-drive", f"file={disk},if=scsi,bus=0,unit=3,format=raw", "-snapshot"]
@@ -298,10 +322,10 @@ def main():
                     help="cg6test workloads: run the RTL only and judge by cg6test's status (a build "
                          "QEMU cannot match, such as DBUF=1)")
     ap.add_argument("--rom", default=None,
-                    help="ss5-* and sol24-* workloads: the GX's FCode PROM, one from cosim/fcode "
+                    help="SPARCstation 5 workloads (ss5-*, sol24-*, netbsd-*): the GX's FCode PROM, one from cosim/fcode "
                          "instead of Sun's 501-2253")
     ap.add_argument("--vram", type=int, default=4, choices=[4, 8],
-                    help="ss5-* and sol24-* workloads: the GX's VRAM, MiB; 8 needs --rom and a "
+                    help="SPARCstation 5 workloads (ss5-*, sol24-*, netbsd-*): the GX's VRAM, MiB; 8 needs --rom and a "
                          "library built with VRAM_LOG2=23")
     ap.add_argument("--denizen", default="line", metavar="AREAS",
                     help="sol24-denizen: the test areas, space-separated, or ALL (default: line)")
@@ -319,16 +343,16 @@ def main():
     a.workloads = a.workloads or DEFAULT
     ss5 = {w in SS5 for w in a.workloads}
     if len(ss5) > 1:
-        ap.error("the ss5-* and sol24-* workloads need another build of the library: run them on their own")
+        ap.error("the SPARCstation 5 workloads (ss5-*, sol24-*, netbsd-*) need another build of the library: run them on their own")
     ss5 = ss5.pop()
     if a.rom and not ss5:
-        ap.error("--rom is for the ss5-* and sol24-* workloads")
+        ap.error("--rom is for the SPARCstation 5 workloads (ss5-*, sol24-*, netbsd-*)")
     if a.vram != 4 and not a.rom:
         ap.error("Sun's PROM is for 4 MiB: --vram 8 needs --rom")
     if a.rom and not os.path.exists(a.rom):
         sys.exit(f"{a.rom} missing: make -C cosim/fcode")
     for w in a.workloads if ss5 else []:
-        disk, nvram, setup = SYSTEMS[w.split("-")[0]]
+        disk, nvram, setup, _ = SYSTEMS[w.split("-")[0]]
         if not (os.path.exists(os.path.join(ROOT, disk)) and os.path.exists(os.path.join(ROOT, nvram))):
             sys.exit(f"{disk} missing: {setup}" + (" and cosim/setup-denizen.sh" if "denizen" in w else ""))
     if not ss5 and any(w not in ("boot", "scroll") for w in a.workloads) and not os.path.exists(DISK):

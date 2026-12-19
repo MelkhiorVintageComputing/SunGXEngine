@@ -13,8 +13,9 @@ unchanged, not silicon equivalence.
 - for Sun-3_FPGA (P4 GX on a Sun-3/60) and SBusFPGA (SBus cg6), at 100 MHz
   on Artix-7.
 
-`doc/interface.md` is the integration contract and `doc/porting.md` the
-recipes for both boards. `doc/PLAN.md` holds the plan and milestones.
+`doc/interface.md` is the integration contract. The boards' integration is
+done in their own projects, with a guide for each: `doc/porting-sbusfpga.md`
+and `doc/porting-sun3fpga.md`. `doc/PLAN.md` holds the plan and milestones.
 `doc/errata.md` lists where sources disagree and what was chosen.
 
 ## Status

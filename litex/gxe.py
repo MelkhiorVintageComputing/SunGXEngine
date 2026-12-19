@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0
 #
-# LiteX/Migen wrappers for SunGXEngine (doc/interface.md, doc/porting.md).
+# LiteX/Migen wrappers for SunGXEngine (doc/interface.md, doc/porting-sbusfpga.md).
 #
 #   GXEngine   gxe_top with the integrator owning DAC/FHC/THC (HAS_SYS_REGS = 0):
 #              a 32-bit Wishbone slave for FBC + TEC (8 KiB), a MEM_DW-bit
@@ -158,26 +158,41 @@ class GXEAccel(Module):
     In sbus_to_fpga_soc.py, replace the CG6Accel instance and its two R5
     masters (ibus, dbus) and microcode RAMs by this; `bus` goes to the same
     "cg6_fbc" region (0x700000, 0x2000).  base_fb is the system address of
-    VRAM, as for CG6Accel.
+    VRAM, as for CG6Accel (doc/porting-sbusfpga.md).
+
+    The identity defaults to what SBusFPGA's cg6_fb reports (FHC 0x64b509ff:
+    FBID 0x64, REV 11, a TurboGX), so that the engine's MISC and CONFIG
+    layouts are the ones software picks from that FHC.  `config` is the FHC
+    CONFIG the engine takes its pitch from: cg6_fb's FHC must read the same
+    value (bits 12:10, the width, and 9, the displayed buffer, at least).
+    dbuf doubles the VRAM (buffer 1 in its upper half); tec_xform adds the
+    TEC transforms (XGL on Solaris).
     """
-    def __init__(self, soc, base_fb, hres, vres, has_poly=True, native=True):
+    def __init__(self, soc, base_fb, hres, vres, has_poly=True, native=True,
+                 fbid=0x64, fbc_rev=11, config=None, dbuf=False, tec_xform=False):
         port = soc.sdram.crossbar.get_port()
         assert port.data_width in (64, 128)
         main_ram = soc.bus.regions["main_ram"].origin
+        vram_log2 = vram_log2_for(hres, vres) + int(dbuf)
+        if config is None:
+            config = fhc_config(hres, fbid, fbc_rev)
+        common = dict(vram_log2=vram_log2, hres=hres, has_poly=has_poly, fbid=fbid,
+                      fbc_rev=fbc_rev, config=config, dbuf=dbuf, tec_xform=tec_xform)
         if native:
             # the engine on the port itself: fb_base is an offset in it
-            self.submodules.gxe = gxe = GXEngine(soc.platform,
-                vram_log2=vram_log2_for(hres, vres), fb_base=base_fb - main_ram, hres=hres,
-                has_poly=has_poly, ldr_port=port)
+            self.submodules.gxe = gxe = GXEngine(soc.platform, fb_base=base_fb - main_ram,
+                                                 ldr_port=port, **common)
         else:
             from litedram.frontend.wishbone import LiteDRAMWishbone2Native
             self.submodules.gxe = gxe = GXEngine(soc.platform, mem_dw=port.data_width,
-                vram_log2=vram_log2_for(hres, vres), fb_base=base_fb, hres=hres,
-                has_poly=has_poly)
+                                                 fb_base=base_fb, **common)
             self.submodules.wb2native = LiteDRAMWishbone2Native(
                 wishbone=gxe.fb_bus, port=port, base_address=main_ram)
         self.bus = gxe.bus
         self.busy = gxe.busy
+        self.config = gxe.config
         self.vblank = gxe.vblank
         self.line = gxe.line
         self.vds = gxe.vds
+        self.bdisp = gxe.bdisp
+        self.flip = gxe.flip

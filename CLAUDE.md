@@ -82,7 +82,8 @@ The traces carry Sun's PROM font and stay in `work/`, uncommitted.
 - `src/gxe_litedram.sv`: LiteDRAM native port in its place (`LITEDRAM`, from RD5480).
 - `src/gxe_top.sv`.
 - `litex/gxe.py`: LiteX wrappers; `litex/probe.py`: the M1b probe SoC.
-  `doc/porting.md`: SBusFPGA and Sun-3_FPGA recipes.
+  `doc/porting-sbusfpga.md`, `doc/porting-sun3fpga.md`: integration guides
+  for the two boards, whose projects do the integration.
 - `doc/solaris.md`: Solaris 2.4, what its SDK and DDK hold for the GX, XGL and
   its test suite (denizen).
 - `tb/sv/tb_top.sv`: wiring, plus the `layout_vals` export, in the same order as

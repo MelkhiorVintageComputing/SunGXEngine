@@ -326,7 +326,7 @@ Each milestone starts by writing its tests as pending with real bodies.
 | **M10** | Remaining FBC features: double buffering (BWRITE0/1, BREAD, BDISP, `vmsize` ≥ 2 MiB), PICK and accumulated status, HRMONO and LINEAR raster ops (optional parameter). | Directed tests from the FBC manual. |
 | **M11** | TEC transform pipeline (optional, `HAS_TEC_XFORM`): MV/VDC matrices, clip check, perspective divide, autoload into the FBC, int/fixed/float views. Used by sundiag, XGL and, as M11 found, xnews (errata #16). | sundiag-style sequences (§10.11). |
 | **M12** | Single-chip variants for SBus boards: LSC/TGX timing registers (THC `0x0A0`-`0x0CC`), STRAP, sense, REV 6/8/11 behaviour (and their idle rules), Bt467 ID. | PROM sequences from IPX/LX/TurboGX+ (`work/notes/tgxplus.md`) play back. |
-| **M13** | Integration: LiteX wrapper (`litex/gxe.py`) replacing SBusFPGA's `cg6_accel`; a P4 card for Sun-3_FPGA (all three blocks, `HAS_SYS_REGS=1`, its own scan-out fed from the exported state); `doc/porting.md`; optional `gxe_scanout` (D1b). | NetBSD's accelerated console and X11 on SBusFPGA at least as well as the VexRiscv emulation; SunOS 4.1.1 SunView on Sun-3_FPGA. |
+| **M13** | Integration: LiteX wrapper (`litex/gxe.py`) replacing SBusFPGA's `cg6_accel`; a P4 card for Sun-3_FPGA (all three blocks, `HAS_SYS_REGS=1`, its own scan-out fed from the exported state); the integration guides (`doc/porting-sbusfpga.md`, `doc/porting-sun3fpga.md`), the integration itself being done in each board's project; optional `gxe_scanout` (D1b). | NetBSD's accelerated console and X11 on SBusFPGA at least as well as the VexRiscv emulation; SunOS 4.1.1 SunView on Sun-3_FPGA. |
 
 M0-M5 is the shortest path to something the downstream projects can try:
 it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.
@@ -334,9 +334,10 @@ it covers the PROM's console, which uses only rectangle fills, BLIT and FONT.
 **Status (2026-12-18):** M0 to M12 are done, with one gap: M12's IPX and LX
 PROM sequences, whose images are not at hand (the LSC, `FBC_REV` 5-8, is
 built from gx-spec 12.1 and checked by the directed tests only). M13 is the
-only open milestone. `litex/gxe.py` and `doc/porting.md` are written, and
-the wrapper elaborates in a mainline LiteX SoC (M1b). Still open: the P4
-card top for Sun-3_FPGA, the optional `gxe_scanout` (D1b), and the
+only open milestone. `litex/gxe.py` and the two integration guides are
+written, and the wrapper elaborates in a mainline LiteX SoC (M1b). The
+boards' integration (SBusFPGA's SoC, Sun-3_FPGA's P4 card and scan-out) is
+done in their own projects. Still open here: the optional `gxe_scanout` (D1b), and the
 done-when itself, which needs the boards. The regression has 88 tests in
 24 `test-all` configurations. The notes below record what each milestone
 found, in order.
@@ -359,7 +360,7 @@ rules. Measured then: a full-screen fill took 2.7 ms at 64 bits, about
 M1b: `litex/gxe.py` (`GXEngine`, and `GXEAccel` as a drop-in for
 SBusFPGA's `CG6Accel`) elaborates in a mainline LiteX SoC (`make
 litex-probe`). Elaborating inside SBusFPGA's own SoC needs the LiteX fork it
-builds with, so that step is left to the SBusFPGA side (doc/porting.md). The
+builds with, so that step is left to the SBusFPGA side (doc/porting-sbusfpga.md). The
 FONT abort race found there is fixed (FONT accesses take effect in their ACK
 cycle).
 
